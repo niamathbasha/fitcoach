@@ -8,12 +8,39 @@ import {
   UserSettings,
 } from '../types';
 import { localStore } from './localStore';
+import { isSupabaseConfigured, supabaseStore } from './supabaseStore';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const DEMO_FLAG_KEY = 'fitcoach_demo_sandbox_active';
 
-let backendState: 'unknown' | 'cloud' | 'local' = 'unknown';
+export type StorageMode = 'supabase' | 'cloud' | 'demo' | 'local';
 
-async function detectBackend(): Promise<'cloud' | 'local'> {
+let backendState: 'unknown' | 'supabase' | 'cloud' | 'local' = isSupabaseConfigured()
+  ? 'supabase'
+  : 'unknown';
+
+function isDemoSandboxActive(): boolean {
+  try {
+    return localStorage.getItem(DEMO_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setDemoSandboxActive(active: boolean) {
+  try {
+    if (active) localStorage.setItem(DEMO_FLAG_KEY, '1');
+    else localStorage.removeItem(DEMO_FLAG_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function detectBackend(): Promise<'supabase' | 'cloud' | 'local'> {
+  if (isSupabaseConfigured()) {
+    backendState = 'supabase';
+    return 'supabase';
+  }
   if (backendState !== 'unknown') return backendState;
   if (!API_BASE && typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
     backendState = 'local';
@@ -33,7 +60,7 @@ async function detectBackend(): Promise<'cloud' | 'local'> {
       }
     }
   } catch {
-    // No backend server reachable (e.g., GitHub Pages static hosting)
+    // No backend server reachable (e.g., GitHub Pages static hosting without Supabase keys)
   }
   backendState = 'local';
   return 'local';
@@ -56,109 +83,161 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-async function call<T>(remote: () => Promise<T>, local: () => Promise<T>): Promise<T> {
+async function dispatch<T>(handlers: {
+  supabase: () => Promise<T>;
+  cloud: () => Promise<T>;
+  local: () => Promise<T>;
+}): Promise<T> {
   const mode = await detectBackend();
-  if (mode === 'local') {
-    return local();
+  if (mode === 'supabase') {
+    // Keep Demo Account isolated in local sandbox so visitors don't pollute Supabase auth.users
+    if (isDemoSandboxActive()) return handlers.local();
+    return handlers.supabase();
   }
-  return remote();
+  if (mode === 'cloud') {
+    return handlers.cloud();
+  }
+  return handlers.local();
 }
 
 export const api = {
-  getStorageMode: (): 'cloud' | 'local' => (backendState === 'cloud' ? 'cloud' : 'local'),
+  getStorageMode: (): StorageMode => {
+    if (backendState === 'supabase') {
+      return isDemoSandboxActive() ? 'demo' : 'supabase';
+    }
+    if (backendState === 'cloud') return 'cloud';
+    return 'local';
+  },
 
-  getMe: () =>
-    call<BootstrapPayload>(() => request<BootstrapPayload>('/api/auth/me'), () => localStore.getMe()),
+  getMe: async (): Promise<BootstrapPayload> => {
+    const mode = await detectBackend();
+    if (mode === 'supabase') {
+      if (isDemoSandboxActive()) {
+        return localStore.getMe();
+      }
+      return supabaseStore.getMe();
+    }
+    if (mode === 'cloud') {
+      return request<BootstrapPayload>('/api/auth/me');
+    }
+    return localStore.getMe();
+  },
 
-  login: (email: string, password: string) =>
-    call<BootstrapPayload>(
-      () =>
+  login: async (email: string, password: string): Promise<BootstrapPayload> => {
+    setDemoSandboxActive(false);
+    return dispatch({
+      supabase: () => supabaseStore.login(email, password),
+      cloud: () =>
         request<BootstrapPayload>('/api/auth/login', {
           method: 'POST',
           body: JSON.stringify({ email, password }),
         }),
-      () => localStore.login(email, password)
-    ),
+      local: () => localStore.login(email, password),
+    });
+  },
 
-  register: (name: string, email: string, password: string) =>
-    call<BootstrapPayload>(
-      () =>
+  register: async (name: string, email: string, password: string): Promise<BootstrapPayload> => {
+    setDemoSandboxActive(false);
+    return dispatch({
+      supabase: () => supabaseStore.register(name, email, password),
+      cloud: () =>
         request<BootstrapPayload>('/api/auth/register', {
           method: 'POST',
           body: JSON.stringify({ name, email, password }),
         }),
-      () => localStore.register(name, email, password)
-    ),
+      local: () => localStore.register(name, email, password),
+    });
+  },
 
-  loginDemo: () =>
-    call<BootstrapPayload>(
-      () => request<BootstrapPayload>('/api/auth/demo', { method: 'POST' }),
-      () => localStore.loginDemo()
-    ),
+  loginDemo: async (): Promise<BootstrapPayload> => {
+    const mode = await detectBackend();
+    if (mode === 'supabase') {
+      setDemoSandboxActive(true);
+      return localStore.loginDemo();
+    }
+    if (mode === 'cloud') {
+      return request<BootstrapPayload>('/api/auth/demo', { method: 'POST' });
+    }
+    return localStore.loginDemo();
+  },
 
-  logout: () =>
-    call<{ ok: boolean }>(
-      () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-      () => localStore.logout()
-    ),
+  logout: async (): Promise<{ ok: boolean }> => {
+    const wasDemo = isDemoSandboxActive();
+    setDemoSandboxActive(false);
+    const mode = await detectBackend();
+    if (mode === 'supabase') {
+      if (wasDemo) return localStore.logout();
+      return supabaseStore.logout();
+    }
+    if (mode === 'cloud') {
+      return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    }
+    return localStore.logout();
+  },
 
   updateProfile: (payload: { name?: string; settings?: Partial<UserSettings> }) =>
-    call<{ user: BootstrapPayload['user']; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.updateProfile(payload),
+      cloud: () =>
         request<{ user: BootstrapPayload['user']; syncedAt: number }>('/api/profile', {
           method: 'PUT',
           body: JSON.stringify(payload),
         }),
-      () => localStore.updateProfile(payload)
-    ),
+      local: () => localStore.updateProfile(payload),
+    }),
 
   createGym: (gym: Partial<GymProfile>) =>
-    call<{ gyms: GymProfile[]; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.createGym(gym),
+      cloud: () =>
         request<{ gyms: GymProfile[]; syncedAt: number }>('/api/gyms', {
           method: 'POST',
           body: JSON.stringify(gym),
         }),
-      () => localStore.createGym(gym)
-    ),
+      local: () => localStore.createGym(gym),
+    }),
 
   updateGym: (id: string, gym: Partial<GymProfile>) =>
-    call<{ gyms: GymProfile[]; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.updateGym(id, gym),
+      cloud: () =>
         request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
           method: 'PUT',
           body: JSON.stringify(gym),
         }),
-      () => localStore.updateGym(id, gym)
-    ),
+      local: () => localStore.updateGym(id, gym),
+    }),
 
   activateGym: (id: string) =>
-    call<{ gyms: GymProfile[]; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.activateGym(id),
+      cloud: () =>
         request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}/activate`, {
           method: 'POST',
         }),
-      () => localStore.activateGym(id)
-    ),
+      local: () => localStore.activateGym(id),
+    }),
 
   deleteGym: (id: string) =>
-    call<{ gyms: GymProfile[]; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.deleteGym(id),
+      cloud: () =>
         request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
           method: 'DELETE',
         }),
-      () => localStore.deleteGym(id)
-    ),
+      local: () => localStore.deleteGym(id),
+    }),
 
   saveActiveWorkout: (workout: ActiveWorkout | null) =>
-    call<{ ok: boolean; syncedAt: number }>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.saveActiveWorkout(workout),
+      cloud: () =>
         request<{ ok: boolean; syncedAt: number }>('/api/active-workout', {
           method: 'PUT',
           body: JSON.stringify({ workout }),
         }),
-      () => localStore.saveActiveWorkout(workout)
-    ),
+      local: () => localStore.saveActiveWorkout(workout),
+    }),
 
   logWorkout: (payload: {
     gymProfileId: string | null;
@@ -173,70 +252,78 @@ export const api = {
     prs: PersonalRecordEvent[];
     trainedMuscles: string[];
   }) =>
-    call<BootstrapPayload>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.logWorkout(payload),
+      cloud: () =>
         request<BootstrapPayload>('/api/workouts', {
           method: 'POST',
           body: JSON.stringify(payload),
         }),
-      () => localStore.logWorkout(payload)
-    ),
+      local: () => localStore.logWorkout(payload),
+    }),
 
   deleteWorkout: (id: string) =>
-    call<BootstrapPayload>(
-      () => request<BootstrapPayload>(`/api/workouts/${id}`, { method: 'DELETE' }),
-      () => localStore.deleteWorkout(id)
-    ),
+    dispatch({
+      supabase: () => supabaseStore.deleteWorkout(id),
+      cloud: () => request<BootstrapPayload>(`/api/workouts/${id}`, { method: 'DELETE' }),
+      local: () => localStore.deleteWorkout(id),
+    }),
 
   setMuscleRecovery: (muscleId: string, recoveryPct: number, reset = false) =>
-    call<BootstrapPayload>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.setMuscleRecovery(muscleId, recoveryPct, reset),
+      cloud: () =>
         request<BootstrapPayload>(`/api/recovery/${muscleId}`, {
           method: 'PUT',
           body: JSON.stringify({ recoveryPct, reset }),
         }),
-      () => localStore.setMuscleRecovery(muscleId, recoveryPct, reset)
-    ),
+      local: () => localStore.setMuscleRecovery(muscleId, recoveryPct, reset),
+    }),
 
   setExercisePreference: (exerciseId: string, preference: ExercisePreference) =>
-    call<BootstrapPayload>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.setExercisePreference(exerciseId, preference),
+      cloud: () =>
         request<BootstrapPayload>(`/api/exercise-preferences/${exerciseId}`, {
           method: 'PUT',
           body: JSON.stringify({ preference }),
         }),
-      () => localStore.setExercisePreference(exerciseId, preference)
-    ),
+      local: () => localStore.setExercisePreference(exerciseId, preference),
+    }),
 
   saveRoutine: (name: string, description: string, exercises: SavedRoutineExercise[]) =>
-    call<BootstrapPayload>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.saveRoutine(name, description, exercises),
+      cloud: () =>
         request<BootstrapPayload>('/api/routines', {
           method: 'POST',
           body: JSON.stringify({ name, description, exercises }),
         }),
-      () => localStore.saveRoutine(name, description, exercises)
-    ),
+      local: () => localStore.saveRoutine(name, description, exercises),
+    }),
 
   deleteRoutine: (id: string) =>
-    call<BootstrapPayload>(
-      () => request<BootstrapPayload>(`/api/routines/${id}`, { method: 'DELETE' }),
-      () => localStore.deleteRoutine(id)
-    ),
+    dispatch({
+      supabase: () => supabaseStore.deleteRoutine(id),
+      cloud: () => request<BootstrapPayload>(`/api/routines/${id}`, { method: 'DELETE' }),
+      local: () => localStore.deleteRoutine(id),
+    }),
 
   logBodyWeight: (weightLb: number, date?: string) =>
-    call<BootstrapPayload>(
-      () =>
+    dispatch({
+      supabase: () => supabaseStore.logBodyWeight(weightLb, date),
+      cloud: () =>
         request<BootstrapPayload>('/api/body-metrics', {
           method: 'POST',
           body: JSON.stringify({ weightLb, date }),
         }),
-      () => localStore.logBodyWeight(weightLb, date)
-    ),
+      local: () => localStore.logBodyWeight(weightLb, date),
+    }),
 
   exportData: () =>
-    call<BootstrapPayload>(
-      () => request<BootstrapPayload>('/api/export'),
-      () => localStore.exportData()
-    ),
+    dispatch({
+      supabase: () => supabaseStore.exportData(),
+      cloud: () => request<BootstrapPayload>('/api/export'),
+      local: () => localStore.exportData(),
+    }),
 };

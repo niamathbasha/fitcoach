@@ -343,18 +343,24 @@ export const App: React.FC = () => {
           <div
             className="sync-badge"
             title={
-              api.getStorageMode() === 'cloud'
-                ? 'Synced with cloud SQLite database'
-                : 'Saved locally in your browser (static GitHub Pages mode)'
+              api.getStorageMode() === 'supabase'
+                ? 'Synced to Supabase Cloud Postgres'
+                : api.getStorageMode() === 'cloud'
+                  ? 'Synced with cloud SQLite database'
+                  : api.getStorageMode() === 'demo'
+                    ? 'Demo sandbox (sign out and create an account for cloud sync)'
+                    : 'Saved locally in your browser'
             }
           >
             <span className={`sync-dot ${syncing ? 'saving' : ''}`} />
             <span>
               {syncing
                 ? 'Syncing...'
-                : api.getStorageMode() === 'cloud'
+                : api.getStorageMode() === 'supabase' || api.getStorageMode() === 'cloud'
                   ? 'Cloud Synced'
-                  : 'Saved Locally'}
+                  : api.getStorageMode() === 'demo'
+                    ? 'Demo Sandbox'
+                    : 'Saved Locally'}
             </span>
           </div>
         </div>
