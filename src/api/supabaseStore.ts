@@ -257,9 +257,12 @@ export function createSupabaseStore(clientProvider: () => SupabaseClient = getSu
     },
 
     register: async (name: string, email: string, password: string): Promise<BootstrapPayload> => {
+      if (!password || password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+        throw new Error('Password must be at least 8 characters and include a letter and a number.');
+      }
       const client = clientProvider();
       const cleanEmail = email.trim().toLowerCase();
-      const cleanName = name.trim() || 'Athlete';
+      const cleanName = name.trim().slice(0, 80) || 'Athlete';
 
       const { data, error } = await client.auth.signUp({
         email: cleanEmail,
@@ -277,6 +280,19 @@ export function createSupabaseStore(clientProvider: () => SupabaseClient = getSu
       }
 
       return fetchBootstrap(client);
+    },
+
+    resetPassword: async (email: string): Promise<{ ok: boolean }> => {
+      const client = clientProvider();
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address first.');
+      }
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : undefined;
+      const { error } = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+      if (error) throw new Error(error.message);
+      return { ok: true };
     },
 
     login: async (email: string, password: string): Promise<BootstrapPayload> => {

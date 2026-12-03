@@ -161,6 +161,15 @@ export const api = {
     return localStore.loginDemo();
   },
 
+  isSupabaseEnabled: (): boolean => isSupabaseConfigured(),
+
+  resetPassword: async (email: string): Promise<{ ok: boolean }> => {
+    if (!isSupabaseConfigured()) {
+      throw new Error('Password reset emails require Supabase Cloud Sync to be configured.');
+    }
+    return supabaseStore.resetPassword(email);
+  },
+
   logout: async (): Promise<{ ok: boolean }> => {
     const wasDemo = isDemoSandboxActive();
     setDemoSandboxActive(false);

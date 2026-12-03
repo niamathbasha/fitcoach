@@ -15,7 +15,7 @@ const STORAGE_KEY = 'fitcoach_static_db_v2';
 interface StoredAccount {
   id: string;
   email: string;
-  password: string; // Stored locally only in static browser mode
+  passwordHash: string; // Salted PBKDF2 hash — never stored in plaintext
   name: string;
   settings: UserSettings;
   createdAt: number;
@@ -26,6 +26,71 @@ interface StoredAccount {
   exercisePreferences: BootstrapPayload['exercisePreferences'];
   bodyMetrics: BootstrapPayload['bodyMetrics'];
   activeWorkout: ActiveWorkout | null;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashLocalPassword(password: string, existingSalt?: string): Promise<string> {
+  const saltBytes = existingSalt
+    ? new Uint8Array((existingSalt.match(/.{1,2}/g) || []).map((h) => parseInt(h, 16)))
+    : globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = existingSalt || bytesToHex(saltBytes);
+
+  if (globalThis.crypto?.subtle) {
+    const enc = new TextEncoder();
+    const keyMaterial = await globalThis.crypto.subtle.importKey(
+      'raw',
+      enc.encode(password),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+    const derived = await globalThis.crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: saltBytes, iterations: 100_000, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    return `pbkdf2:${saltHex}:${bytesToHex(new Uint8Array(derived))}`;
+  }
+
+  // Fallback for non-subtle environments (never plaintext)
+  let h = 2166136261;
+  const input = `${saltHex}:${password}`;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv:${saltHex}:${(h >>> 0).toString(16)}`;
+}
+
+async function verifyLocalPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = String(storedHash || '').split(':');
+  if (parts.length !== 3) return false;
+  const [, salt] = parts;
+  const recomputed = await hashLocalPassword(password, salt);
+  if (recomputed.length !== storedHash.length) return false;
+  let diff = 0;
+  for (let i = 0; i < recomputed.length; i++) {
+    diff |= recomputed.charCodeAt(i) ^ storedHash.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function validateStrongPassword(password: string): string | null {
+  if (!password || password.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (password.length > 128) {
+    return 'Password must be 128 characters or fewer.';
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    return 'Password must include at least one letter and one number.';
+  }
+  return null;
 }
 
 interface LocalDatabase {
@@ -450,7 +515,7 @@ function createDemoAccount(): StoredAccount {
   return {
     id: 'demo-user',
     email: 'demo@fitcoach.app',
-    password: 'fitcoach123',
+    passwordHash: 'demo-sandbox-only',
     name: 'Alex Rivera',
     settings: { ...defaultSettings(), bodyWeightLb: 176 },
     createdAt: now - 25 * DAY,
@@ -538,11 +603,12 @@ export const localStore = {
 
   register: async (name: string, email: string, password: string): Promise<BootstrapPayload> => {
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       throw new Error('Please enter a valid email address.');
     }
-    if (password.length < 6) {
-      throw new Error('Password must be at least 6 characters.');
+    const pwdErr = validateStrongPassword(password);
+    if (pwdErr) {
+      throw new Error(pwdErr);
     }
     const db = readDb();
     const exists = Object.values(db.accounts).some((a) => a.email === cleanEmail);
@@ -551,11 +617,12 @@ export const localStore = {
     }
     const gyms = makeDefaultGyms();
     gyms[1].splitPreference = 'upper';
+    const passwordHash = await hashLocalPassword(password);
     const acc: StoredAccount = {
       id: uid(),
       email: cleanEmail,
-      password,
-      name: name.trim() || 'Athlete',
+      passwordHash,
+      name: name.trim().slice(0, 80) || 'Athlete',
       settings: defaultSettings(),
       createdAt: Date.now(),
       gyms,
@@ -575,10 +642,8 @@ export const localStore = {
   login: async (email: string, password: string): Promise<BootstrapPayload> => {
     const cleanEmail = email.trim().toLowerCase();
     const db = readDb();
-    const acc = Object.values(db.accounts).find(
-      (a) => a.email === cleanEmail && a.password === password
-    );
-    if (!acc) {
+    const acc = Object.values(db.accounts).find((a) => a.email === cleanEmail);
+    if (!acc || !(await verifyLocalPassword(password, acc.passwordHash))) {
       throw new Error('Invalid email or password.');
     }
     db.currentUserId = acc.id;

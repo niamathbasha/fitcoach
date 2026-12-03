@@ -4,6 +4,11 @@ import { db } from './db.js';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 export const SESSION_COOKIE = 'fitcoach_session';
 
+// Dummy hash used to keep login timing constant when an email does not exist
+const DUMMY_PASSWORD_HASH =
+  '00112233445566778899aabbccddeeff:' +
+  crypto.scryptSync('timing-pad-value', '00112233445566778899aabbccddeeff', 64).toString('hex');
+
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -11,19 +16,31 @@ export function hashPassword(password) {
 }
 
 export function verifyPassword(password, storedHash) {
-  const [salt, key] = String(storedHash).split(':');
-  if (!salt || !key) return false;
+  const [salt, key] = String(storedHash || '').split(':');
+  if (!salt || !key) {
+    crypto.scryptSync(String(password || ''), '00112233445566778899aabbccddeeff', 64);
+    return false;
+  }
   const derived = crypto.scryptSync(password, salt, 64);
   const keyBuf = Buffer.from(key, 'hex');
   if (derived.length !== keyBuf.length) return false;
   return crypto.timingSafeEqual(derived, keyBuf);
 }
 
+export function verifyAgainstDummy(password) {
+  verifyPassword(password, DUMMY_PASSWORD_HASH);
+}
+
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+export function purgeExpiredSessions() {
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+}
+
 export function createSession(userId) {
+  purgeExpiredSessions();
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(token);
   const now = Date.now();
@@ -37,6 +54,17 @@ export function createSession(userId) {
 export function deleteSession(token) {
   if (!token) return;
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+}
+
+export function revokeOtherSessions(userId, currentToken) {
+  if (!currentToken) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    return;
+  }
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(
+    userId,
+    hashToken(currentToken)
+  );
 }
 
 export function getUserFromRequest(req) {
@@ -82,11 +110,12 @@ export function requireAuth(req, res, next) {
   next();
 }
 
-export function setSessionCookie(res, token) {
+export function setSessionCookie(req, res, token) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production' && process.env.FORCE_SECURE_COOKIE === 'true',
+    secure: isHttps || process.env.FORCE_SECURE_COOKIE === 'true',
     maxAge: SESSION_TTL_MS,
     path: '/',
   });

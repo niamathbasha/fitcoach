@@ -78,7 +78,7 @@ describe('Backend Auth Helpers & Cloud Sync API', () => {
     const reg = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Niamath', email: 'niamath@test.com', password: 'secretpassword' }),
+      body: JSON.stringify({ name: 'Niamath', email: 'niamath@test.com', password: 'SecretPass123' }),
     });
     expect(reg.status).toBe(201);
     const cookie = reg.headers.get('set-cookie')?.split(';')[0];
@@ -90,7 +90,7 @@ describe('Backend Auth Helpers & Cloud Sync API', () => {
     const dup = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Dup', email: 'niamath@test.com', password: 'secretpassword' }),
+      body: JSON.stringify({ name: 'Dup', email: 'niamath@test.com', password: 'SecretPass123' }),
     });
     expect(dup.status).toBe(409);
 

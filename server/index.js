@@ -6,18 +6,24 @@ import { fileURLToPath } from 'node:url';
 import { router } from './routes.js';
 import { getDbPath } from './db.js';
 import { ensureDemoAccount } from './seedDemo.js';
+import { corsMiddleware, csrfOriginGuard, securityHeaders } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
-app.use(express.json({ limit: '2mb' }));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use(securityHeaders);
+app.use(corsMiddleware);
+app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
 
 // Seed demo account on startup so "Try Demo Account" is instant
 ensureDemoAccount();
 
-app.use('/api', router);
+app.use('/api', csrfOriginGuard, router);
 
 // Serve production Vite build when dist/ exists
 const distDir = path.join(__dirname, '..', 'dist');

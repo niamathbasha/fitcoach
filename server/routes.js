@@ -8,13 +8,68 @@ import {
   getUserFromRequest,
   hashPassword,
   requireAuth,
+  revokeOtherSessions,
   safeJsonParse,
   setSessionCookie,
+  verifyAgainstDummy,
   verifyPassword,
 } from './auth.js';
+import {
+  createRateLimiter,
+  sanitizeText,
+  validateEmail,
+  validatePassword,
+} from './security.js';
 import { createDefaultGymsForUser, ensureDemoAccount } from './seedDemo.js';
 
 export const router = express.Router();
+
+const VALID_MUSCLES = new Set([
+  'chest',
+  'shoulders',
+  'biceps',
+  'forearms',
+  'abs',
+  'upper_back',
+  'lats',
+  'lower_back',
+  'traps',
+  'triceps',
+  'quads',
+  'hamstrings',
+  'glutes',
+  'calves',
+  'adductors',
+  'abductors',
+]);
+
+const VALID_PREFS = new Set(['normal', 'more', 'less', 'exclude']);
+const VALID_SPLITS = new Set([
+  'fresh_muscles',
+  'push',
+  'pull',
+  'legs',
+  'upper',
+  'lower',
+  'full_body',
+  'custom',
+]);
+const VALID_GOALS = new Set(['hypertrophy', 'strength', 'muscle_tone', 'athletic', 'weight_loss']);
+const VALID_LEVELS = new Set(['beginner', 'intermediate', 'advanced']);
+
+const authRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.FITCOACH_AUTH_RATE_LIMIT) || 15,
+  message: 'Too many authentication attempts. Please wait a few minutes and try again.',
+});
+
+const apiRateLimit = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: Number(process.env.FITCOACH_API_RATE_LIMIT) || 240,
+  message: 'Rate limit exceeded. Please slow down.',
+});
+
+router.use(apiRateLimit);
 
 function formatGym(row) {
   return {
@@ -101,7 +156,9 @@ function getBootstrapData(userId) {
   }
 
   const bodyMetrics = db
-    .prepare('SELECT id, recorded_date, weight_lb FROM body_metrics WHERE user_id = ? ORDER BY recorded_date ASC')
+    .prepare(
+      'SELECT id, recorded_date, weight_lb FROM body_metrics WHERE user_id = ? ORDER BY recorded_date ASC'
+    )
     .all(userId)
     .map((m) => ({
       id: m.id,
@@ -147,21 +204,40 @@ function epley1RM(weight, reps) {
   return Math.round(weight * (1 + reps / 30) * 10) / 10;
 }
 
+function sanitizeSettingsPatch(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = {};
+  if (raw.unit === 'lb' || raw.unit === 'kg') out.unit = raw.unit;
+  if (raw.theme === 'dark' || raw.theme === 'light') out.theme = raw.theme;
+  if (typeof raw.soundEnabled === 'boolean') out.soundEnabled = raw.soundEnabled;
+  if (typeof raw.defaultRestSec === 'number' && raw.defaultRestSec >= 15 && raw.defaultRestSec <= 300) {
+    out.defaultRestSec = Math.round(raw.defaultRestSec);
+  }
+  if (typeof raw.bodyWeightLb === 'number' && raw.bodyWeightLb >= 40 && raw.bodyWeightLb <= 900) {
+    out.bodyWeightLb = Math.round(raw.bodyWeightLb * 10) / 10;
+  }
+  if (typeof raw.weeklyGoal === 'number' && raw.weeklyGoal >= 1 && raw.weeklyGoal <= 7) {
+    out.weeklyGoal = Math.round(raw.weeklyGoal);
+  }
+  return out;
+}
+
 // ---------- AUTH ----------
 router.get('/health', (_req, res) => {
   res.json({ status: 'ok', time: Date.now() });
 });
 
-router.post('/auth/register', (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const password = String(req.body?.password || '');
-  const name = String(req.body?.name || '').trim() || 'Athlete';
+router.post('/auth/register', authRateLimit, (req, res) => {
+  const email = sanitizeText(req.body?.email, 254).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const name = sanitizeText(req.body?.name, 80) || 'Athlete';
 
-  if (!email || !email.includes('@')) {
+  if (!validateEmail(email)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  const passwordError = validatePassword(password);
+  if (passwordError) {
+    return res.status(400).json({ error: passwordError });
   }
 
   const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
@@ -187,28 +263,60 @@ router.post('/auth/register', (req, res) => {
   createDefaultGymsForUser(userId);
 
   const session = createSession(userId);
-  setSessionCookie(res, session.token);
+  setSessionCookie(req, res, session.token);
   res.status(201).json(getBootstrapData(userId));
 });
 
-router.post('/auth/login', (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const password = String(req.body?.password || '');
+router.post('/auth/login', authRateLimit, (req, res) => {
+  const email = sanitizeText(req.body?.email, 254).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!email || !password || password.length > 128) {
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
 
   const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-  if (!row || !verifyPassword(password, row.password_hash)) {
+  if (!row) {
+    // Keep response timing constant when user does not exist
+    verifyAgainstDummy(password);
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
+  if (!verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
   const session = createSession(row.id);
-  setSessionCookie(res, session.token);
+  setSessionCookie(req, res, session.token);
   res.json(getBootstrapData(row.id));
+});
+
+router.post('/auth/change-password', authRateLimit, requireAuth, (req, res) => {
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+  if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  const pwdErr = validatePassword(newPassword);
+  if (pwdErr) {
+    return res.status(400).json({ error: pwdErr });
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+    hashPassword(newPassword),
+    req.user.id
+  );
+  // Revoke all other active sessions after a password change
+  revokeOtherSessions(req.user.id, req.user.token);
+  res.json({ ok: true });
 });
 
 router.post('/auth/demo', (_req, res) => {
   const demoUserId = ensureDemoAccount();
   const session = createSession(demoUserId);
-  setSessionCookie(res, session.token);
+  setSessionCookie(_req, res, session.token);
   res.json(getBootstrapData(demoUserId));
 });
 
@@ -229,6 +337,15 @@ router.get('/auth/me', (req, res) => {
   res.json(getBootstrapData(user.id));
 });
 
+router.delete('/account', requireAuth, (req, res) => {
+  if (req.user.email === 'demo@fitcoach.app') {
+    return res.status(400).json({ error: 'Demo account cannot be deleted.' });
+  }
+  db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
 // ---------- BOOTSTRAP & PROFILE ----------
 router.get('/bootstrap', requireAuth, (req, res) => {
   res.json(getBootstrapData(req.user.id));
@@ -238,11 +355,10 @@ router.put('/profile', requireAuth, (req, res) => {
   const current = db.prepare('SELECT name, settings_json FROM users WHERE id = ?').get(req.user.id);
   const mergedSettings = {
     ...safeJsonParse(current.settings_json, {}),
-    ...(req.body?.settings || {}),
+    ...sanitizeSettingsPatch(req.body?.settings),
   };
-  const nextName = typeof req.body?.name === 'string' && req.body.name.trim()
-    ? req.body.name.trim()
-    : current.name;
+  const cleanName = sanitizeText(req.body?.name, 80);
+  const nextName = cleanName || current.name;
 
   db.prepare('UPDATE users SET name = ?, settings_json = ? WHERE id = ?').run(
     nextName,
@@ -264,10 +380,24 @@ router.put('/profile', requireAuth, (req, res) => {
 
 // ---------- GYM PROFILES ----------
 router.post('/gyms', requireAuth, (req, res) => {
+  const existingCount = db
+    .prepare('SELECT COUNT(*) as c FROM gym_profiles WHERE user_id = ?')
+    .get(req.user.id);
+  if (existingCount && existingCount.c >= 20) {
+    return res.status(400).json({ error: 'Maximum of 20 gym profiles reached.' });
+  }
+
   const now = Date.now();
   const id = crypto.randomUUID();
   const b = req.body || {};
   const makeActive = b.isActive !== false;
+  const equipment = Array.isArray(b.equipment)
+    ? b.equipment.filter((x) => typeof x === 'string').slice(0, 50)
+    : [];
+  const split = VALID_SPLITS.has(b.splitPreference) ? b.splitPreference : 'fresh_muscles';
+  const goal = VALID_GOALS.has(b.goal) ? b.goal : 'hypertrophy';
+  const experience = VALID_LEVELS.has(b.experience) ? b.experience : 'intermediate';
+  const durationMin = Math.max(10, Math.min(240, Number(b.durationMin) || 45));
 
   if (makeActive) {
     db.prepare('UPDATE gym_profiles SET is_active = 0 WHERE user_id = ?').run(req.user.id);
@@ -282,13 +412,13 @@ router.post('/gyms', requireAuth, (req, res) => {
   `).run(
     id,
     req.user.id,
-    String(b.name || 'My Gym').trim(),
+    sanitizeText(b.name, 80) || 'My Gym',
     makeActive ? 1 : 0,
-    JSON.stringify(Array.isArray(b.equipment) ? b.equipment : []),
-    String(b.splitPreference || 'fresh_muscles'),
-    String(b.goal || 'hypertrophy'),
-    String(b.experience || 'intermediate'),
-    Number(b.durationMin) || 45,
+    JSON.stringify(equipment),
+    split,
+    goal,
+    experience,
+    durationMin,
     b.warmupEnabled === false ? 0 : 1,
     b.supersetsEnabled === false ? 0 : 1,
     b.cardioEnabled ? 1 : 0,
@@ -312,6 +442,24 @@ router.put('/gyms/:id', requireAuth, (req, res) => {
 
   const b = req.body || {};
   const now = Date.now();
+  const nextName = b.name !== undefined ? sanitizeText(b.name, 80) || existing.name : existing.name;
+  const nextEquipment = Array.isArray(b.equipment)
+    ? JSON.stringify(b.equipment.filter((x) => typeof x === 'string').slice(0, 50))
+    : existing.equipment_json;
+  const nextSplit =
+    b.splitPreference !== undefined && VALID_SPLITS.has(b.splitPreference)
+      ? b.splitPreference
+      : existing.split_preference;
+  const nextGoal =
+    b.goal !== undefined && VALID_GOALS.has(b.goal) ? b.goal : existing.goal;
+  const nextExp =
+    b.experience !== undefined && VALID_LEVELS.has(b.experience)
+      ? b.experience
+      : existing.experience;
+  const nextDur =
+    b.durationMin !== undefined
+      ? Math.max(10, Math.min(240, Number(b.durationMin) || 45))
+      : existing.duration_min;
 
   db.prepare(`
     UPDATE gym_profiles
@@ -320,12 +468,12 @@ router.put('/gyms/:id', requireAuth, (req, res) => {
         supersets_enabled = ?, cardio_enabled = ?, updated_at = ?
     WHERE id = ? AND user_id = ?
   `).run(
-    b.name !== undefined ? String(b.name).trim() || existing.name : existing.name,
-    b.equipment !== undefined ? JSON.stringify(b.equipment) : existing.equipment_json,
-    b.splitPreference !== undefined ? String(b.splitPreference) : existing.split_preference,
-    b.goal !== undefined ? String(b.goal) : existing.goal,
-    b.experience !== undefined ? String(b.experience) : existing.experience,
-    b.durationMin !== undefined ? Number(b.durationMin) || 45 : existing.duration_min,
+    nextName,
+    nextEquipment,
+    nextSplit,
+    nextGoal,
+    nextExp,
+    nextDur,
     b.warmupEnabled !== undefined ? (b.warmupEnabled ? 1 : 0) : existing.warmup_enabled,
     b.supersetsEnabled !== undefined ? (b.supersetsEnabled ? 1 : 0) : existing.supersets_enabled,
     b.cardioEnabled !== undefined ? (b.cardioEnabled ? 1 : 0) : existing.cardio_enabled,
@@ -397,11 +545,16 @@ router.put('/active-workout', requireAuth, (req, res) => {
 
 router.post('/workouts', requireAuth, (req, res) => {
   const b = req.body || {};
-  const exercises = Array.isArray(b.exercises) ? b.exercises : [];
+  const rawExercises = Array.isArray(b.exercises) ? b.exercises.slice(0, 40) : [];
+  const notes = sanitizeText(b.notes, 2000);
+  const title = sanitizeText(b.title, 120) || 'Strength Workout';
+  const splitType = sanitizeText(b.splitType, 40) || 'fresh_muscles';
+
   const workoutId = crypto.randomUUID();
   const completedAt = Number(b.completedAt) || Date.now();
-  const durationSec = Math.max(60, Number(b.durationSec) || 1800);
+  const durationSec = Math.max(60, Math.min(86400, Number(b.durationSec) || 1800));
   const startedAt = Number(b.startedAt) || completedAt - durationSec * 1000;
+  const rpeOverall = Math.max(1, Math.min(10, Math.round(Number(b.perceivedExertion) || 7)));
 
   let totalVolume = 0;
   let totalSets = 0;
@@ -416,33 +569,39 @@ router.post('/workouts', requireAuth, (req, res) => {
 
   const completedExercises = [];
 
-  for (const ex of exercises) {
-    const doneSets = (ex.sets || []).filter((s) => s.completed);
+  for (const ex of rawExercises) {
+    const doneSets = (Array.isArray(ex.sets) ? ex.sets : [])
+      .slice(0, 30)
+      .filter((s) => s && s.completed);
     if (!doneSets.length) continue;
 
-    for (const s of doneSets) {
-      const wt = Number(s.weight) || 0;
-      const reps = Number(s.reps) || 0;
-      if (!s.isWarmup) {
+    const cleanSets = doneSets.map((s) => {
+      const wt = Math.max(0, Math.min(2500, Number(s.weight) || 0));
+      const reps = Math.max(0, Math.min(1000, Math.round(Number(s.reps) || 0)));
+      const dur = Math.max(0, Math.min(7200, Math.round(Number(s.durationSec) || 0)));
+      const rpe = Math.max(1, Math.min(10, Number(s.rpe) || 8));
+      const isWarmup = Boolean(s.isWarmup);
+      if (!isWarmup) {
         totalVolume += wt * reps;
         totalSets += 1;
         totalReps += reps;
       }
-    }
+      return {
+        id: sanitizeText(s.id, 64) || crypto.randomUUID(),
+        isWarmup,
+        weight: wt,
+        reps,
+        durationSec: dur,
+        rpe,
+        completed: true,
+      };
+    });
 
     completedExercises.push({
-      exerciseId: ex.exerciseId,
-      name: ex.name,
-      supersetGroup: ex.supersetGroup || null,
-      sets: doneSets.map((s) => ({
-        id: s.id || crypto.randomUUID(),
-        isWarmup: Boolean(s.isWarmup),
-        weight: Number(s.weight) || 0,
-        reps: Number(s.reps) || 0,
-        durationSec: Number(s.durationSec) || 0,
-        rpe: Number(s.rpe) || 8,
-        completed: true,
-      })),
+      exerciseId: sanitizeText(ex.exerciseId, 80),
+      name: sanitizeText(ex.name, 100),
+      supersetGroup: ex.supersetGroup ? sanitizeText(ex.supersetGroup, 8) : null,
+      sets: cleanSets,
     });
   }
 
@@ -455,19 +614,19 @@ router.post('/workouts', requireAuth, (req, res) => {
   `).run(
     workoutId,
     req.user.id,
-    b.gymProfileId || null,
-    String(b.title || 'Strength Workout'),
-    String(b.splitType || 'fresh_muscles'),
+    b.gymProfileId ? sanitizeText(b.gymProfileId, 64) : null,
+    title,
+    splitType,
     startedAt,
     completedAt,
     durationSec,
     Math.round(totalVolume),
     totalSets,
     totalReps,
-    Number(b.perceivedExertion) || 7,
-    String(b.notes || ''),
+    rpeOverall,
+    notes,
     JSON.stringify(completedExercises),
-    JSON.stringify(Array.isArray(b.prs) ? b.prs : [])
+    JSON.stringify(Array.isArray(b.prs) ? b.prs.slice(0, 40) : [])
   );
 
   for (const ex of completedExercises) {
@@ -489,16 +648,14 @@ router.post('/workouts', requireAuth, (req, res) => {
     });
   }
 
-  // Clear active workout after completion
   db.prepare('DELETE FROM active_workouts WHERE user_id = ?').run(req.user.id);
 
-  // Clear outdated muscle overrides for muscles trained in this workout if provided
   if (Array.isArray(b.trainedMuscles)) {
     const delOverride = db.prepare(
       'DELETE FROM muscle_overrides WHERE user_id = ? AND muscle_id = ?'
     );
     for (const m of b.trainedMuscles) {
-      delOverride.run(req.user.id, String(m));
+      if (VALID_MUSCLES.has(m)) delOverride.run(req.user.id, m);
     }
   }
 
@@ -516,6 +673,9 @@ router.delete('/workouts/:id', requireAuth, (req, res) => {
 // ---------- RECOVERY OVERRIDES ----------
 router.put('/recovery/:muscleId', requireAuth, (req, res) => {
   const muscleId = String(req.params.muscleId);
+  if (!VALID_MUSCLES.has(muscleId)) {
+    return res.status(400).json({ error: 'Invalid muscle group.' });
+  }
   const recoveryPct = Math.max(0, Math.min(100, Number(req.body?.recoveryPct ?? 100)));
   const now = Date.now();
 
@@ -537,8 +697,11 @@ router.put('/recovery/:muscleId', requireAuth, (req, res) => {
 
 // ---------- EXERCISE PREFERENCES (MORE / LESS / EXCLUDE) ----------
 router.put('/exercise-preferences/:exerciseId', requireAuth, (req, res) => {
-  const exerciseId = String(req.params.exerciseId);
+  const exerciseId = sanitizeText(req.params.exerciseId, 80);
   const preference = String(req.body?.preference || 'normal');
+  if (!exerciseId || !VALID_PREFS.has(preference)) {
+    return res.status(400).json({ error: 'Invalid exercise preference.' });
+  }
   const now = Date.now();
 
   if (preference === 'normal') {
@@ -560,7 +723,7 @@ router.put('/exercise-preferences/:exerciseId', requireAuth, (req, res) => {
 // ---------- SAVED ROUTINES ----------
 router.post('/routines', requireAuth, (req, res) => {
   const b = req.body || {};
-  const name = String(b.name || '').trim();
+  const name = sanitizeText(b.name, 80);
   if (!name) return res.status(400).json({ error: 'Routine name is required' });
 
   const id = crypto.randomUUID();
@@ -571,8 +734,8 @@ router.post('/routines', requireAuth, (req, res) => {
     id,
     req.user.id,
     name,
-    String(b.description || ''),
-    JSON.stringify(Array.isArray(b.exercises) ? b.exercises : []),
+    sanitizeText(b.description, 240),
+    JSON.stringify(Array.isArray(b.exercises) ? b.exercises.slice(0, 40) : []),
     now
   );
 
@@ -590,21 +753,26 @@ router.delete('/routines/:id', requireAuth, (req, res) => {
 // ---------- BODY METRICS ----------
 router.post('/body-metrics', requireAuth, (req, res) => {
   const weightLb = Number(req.body?.weightLb);
-  if (!weightLb || weightLb < 40 || weightLb > 900) {
-    return res.status(400).json({ error: 'Please enter a valid body weight.' });
+  if (!Number.isFinite(weightLb) || weightLb < 40 || weightLb > 900) {
+    return res.status(400).json({ error: 'Please enter a valid body weight (40–900 lb).' });
   }
-  const date = String(req.body?.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const rawDate = sanitizeText(req.body?.date, 10) || new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return res.status(400).json({ error: 'Invalid date format (expected YYYY-MM-DD).' });
+  }
   const now = Date.now();
 
   db.prepare(`
     INSERT INTO body_metrics (id, user_id, recorded_date, weight_lb, created_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(user_id, recorded_date) DO UPDATE SET weight_lb = excluded.weight_lb
-  `).run(crypto.randomUUID(), req.user.id, date, Math.round(weightLb * 10) / 10, now);
+  `).run(crypto.randomUUID(), req.user.id, rawDate, Math.round(weightLb * 10) / 10, now);
 
-  // Also update user's latest bodyWeightLb in settings
   const current = db.prepare('SELECT settings_json FROM users WHERE id = ?').get(req.user.id);
-  const settings = { ...safeJsonParse(current.settings_json, {}), bodyWeightLb: Math.round(weightLb * 10) / 10 };
+  const settings = {
+    ...safeJsonParse(current.settings_json, {}),
+    bodyWeightLb: Math.round(weightLb * 10) / 10,
+  };
   db.prepare('UPDATE users SET settings_json = ? WHERE id = ?').run(
     JSON.stringify(settings),
     req.user.id

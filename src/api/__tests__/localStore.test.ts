@@ -77,4 +77,27 @@ describe('Static / GitHub Pages Local Store', () => {
     await localStore.logout();
     await expect(localStore.getMe()).rejects.toThrow('Not signed in');
   });
+
+  it('hashes passwords with PBKDF2 (never stores plaintext in localStorage) and rejects weak passwords', async () => {
+    await expect(localStore.register('Weak', 'weak@test.com', 'onlyletters')).rejects.toThrow(
+      /letter and one number/i
+    );
+    await expect(localStore.register('Short', 'short@test.com', 'abc12')).rejects.toThrow(
+      /at least 8/i
+    );
+
+    const secret = 'UltraSecret99!';
+    await localStore.register('Secure User', 'secure@test.com', secret);
+
+    const rawStored = memory.get('fitcoach_static_db_v2') || '';
+    expect(rawStored).not.toContain(secret);
+    expect(rawStored).toContain('pbkdf2:');
+
+    await localStore.logout();
+    await expect(localStore.login('secure@test.com', 'WrongPass1!')).rejects.toThrow(
+      /Invalid email or password/i
+    );
+    const loggedIn = await localStore.login('secure@test.com', secret);
+    expect(loggedIn.user.email).toBe('secure@test.com');
+  });
 });
