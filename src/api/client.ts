@@ -7,9 +7,36 @@ import {
   SavedRoutineExercise,
   UserSettings,
 } from '../types';
+import { localStore } from './localStore';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+let backendState: 'unknown' | 'cloud' | 'local' = 'unknown';
+
+async function detectBackend(): Promise<'cloud' | 'local'> {
+  if (backendState !== 'unknown') return backendState;
+  try {
+    const res = await fetch(`${API_BASE}/api/health`, {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      const json = await res.json();
+      if (json && json.status === 'ok') {
+        backendState = 'cloud';
+        return 'cloud';
+      }
+    }
+  } catch {
+    // No backend server reachable (e.g., GitHub Pages static hosting)
+  }
+  backendState = 'local';
+  return 'local';
+}
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
@@ -25,57 +52,109 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+async function call<T>(remote: () => Promise<T>, local: () => Promise<T>): Promise<T> {
+  const mode = await detectBackend();
+  if (mode === 'local') {
+    return local();
+  }
+  return remote();
+}
+
 export const api = {
-  getMe: () => request<BootstrapPayload>('/api/auth/me'),
+  getStorageMode: (): 'cloud' | 'local' => (backendState === 'cloud' ? 'cloud' : 'local'),
+
+  getMe: () =>
+    call<BootstrapPayload>(() => request<BootstrapPayload>('/api/auth/me'), () => localStore.getMe()),
+
   login: (email: string, password: string) =>
-    request<BootstrapPayload>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        }),
+      () => localStore.login(email, password)
+    ),
+
   register: (name: string, email: string, password: string) =>
-    request<BootstrapPayload>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ name, email, password }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({ name, email, password }),
+        }),
+      () => localStore.register(name, email, password)
+    ),
+
   loginDemo: () =>
-    request<BootstrapPayload>('/api/auth/demo', {
-      method: 'POST',
-    }),
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    call<BootstrapPayload>(
+      () => request<BootstrapPayload>('/api/auth/demo', { method: 'POST' }),
+      () => localStore.loginDemo()
+    ),
+
+  logout: () =>
+    call<{ ok: boolean }>(
+      () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+      () => localStore.logout()
+    ),
 
   updateProfile: (payload: { name?: string; settings?: Partial<UserSettings> }) =>
-    request<{ user: BootstrapPayload['user']; syncedAt: number }>('/api/profile', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
+    call<{ user: BootstrapPayload['user']; syncedAt: number }>(
+      () =>
+        request<{ user: BootstrapPayload['user']; syncedAt: number }>('/api/profile', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }),
+      () => localStore.updateProfile(payload)
+    ),
 
   createGym: (gym: Partial<GymProfile>) =>
-    request<{ gyms: GymProfile[]; syncedAt: number }>('/api/gyms', {
-      method: 'POST',
-      body: JSON.stringify(gym),
-    }),
+    call<{ gyms: GymProfile[]; syncedAt: number }>(
+      () =>
+        request<{ gyms: GymProfile[]; syncedAt: number }>('/api/gyms', {
+          method: 'POST',
+          body: JSON.stringify(gym),
+        }),
+      () => localStore.createGym(gym)
+    ),
 
   updateGym: (id: string, gym: Partial<GymProfile>) =>
-    request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(gym),
-    }),
+    call<{ gyms: GymProfile[]; syncedAt: number }>(
+      () =>
+        request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify(gym),
+        }),
+      () => localStore.updateGym(id, gym)
+    ),
 
   activateGym: (id: string) =>
-    request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}/activate`, {
-      method: 'POST',
-    }),
+    call<{ gyms: GymProfile[]; syncedAt: number }>(
+      () =>
+        request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}/activate`, {
+          method: 'POST',
+        }),
+      () => localStore.activateGym(id)
+    ),
 
   deleteGym: (id: string) =>
-    request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
-      method: 'DELETE',
-    }),
+    call<{ gyms: GymProfile[]; syncedAt: number }>(
+      () =>
+        request<{ gyms: GymProfile[]; syncedAt: number }>(`/api/gyms/${id}`, {
+          method: 'DELETE',
+        }),
+      () => localStore.deleteGym(id)
+    ),
 
   saveActiveWorkout: (workout: ActiveWorkout | null) =>
-    request<{ ok: boolean; syncedAt: number }>('/api/active-workout', {
-      method: 'PUT',
-      body: JSON.stringify({ workout }),
-    }),
+    call<{ ok: boolean; syncedAt: number }>(
+      () =>
+        request<{ ok: boolean; syncedAt: number }>('/api/active-workout', {
+          method: 'PUT',
+          body: JSON.stringify({ workout }),
+        }),
+      () => localStore.saveActiveWorkout(workout)
+    ),
 
   logWorkout: (payload: {
     gymProfileId: string | null;
@@ -90,44 +169,70 @@ export const api = {
     prs: PersonalRecordEvent[];
     trainedMuscles: string[];
   }) =>
-    request<BootstrapPayload>('/api/workouts', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>('/api/workouts', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      () => localStore.logWorkout(payload)
+    ),
 
   deleteWorkout: (id: string) =>
-    request<BootstrapPayload>(`/api/workouts/${id}`, {
-      method: 'DELETE',
-    }),
+    call<BootstrapPayload>(
+      () => request<BootstrapPayload>(`/api/workouts/${id}`, { method: 'DELETE' }),
+      () => localStore.deleteWorkout(id)
+    ),
 
   setMuscleRecovery: (muscleId: string, recoveryPct: number, reset = false) =>
-    request<BootstrapPayload>(`/api/recovery/${muscleId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ recoveryPct, reset }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>(`/api/recovery/${muscleId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ recoveryPct, reset }),
+        }),
+      () => localStore.setMuscleRecovery(muscleId, recoveryPct, reset)
+    ),
 
   setExercisePreference: (exerciseId: string, preference: ExercisePreference) =>
-    request<BootstrapPayload>(`/api/exercise-preferences/${exerciseId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ preference }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>(`/api/exercise-preferences/${exerciseId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ preference }),
+        }),
+      () => localStore.setExercisePreference(exerciseId, preference)
+    ),
 
   saveRoutine: (name: string, description: string, exercises: SavedRoutineExercise[]) =>
-    request<BootstrapPayload>('/api/routines', {
-      method: 'POST',
-      body: JSON.stringify({ name, description, exercises }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>('/api/routines', {
+          method: 'POST',
+          body: JSON.stringify({ name, description, exercises }),
+        }),
+      () => localStore.saveRoutine(name, description, exercises)
+    ),
 
   deleteRoutine: (id: string) =>
-    request<BootstrapPayload>(`/api/routines/${id}`, {
-      method: 'DELETE',
-    }),
+    call<BootstrapPayload>(
+      () => request<BootstrapPayload>(`/api/routines/${id}`, { method: 'DELETE' }),
+      () => localStore.deleteRoutine(id)
+    ),
 
   logBodyWeight: (weightLb: number, date?: string) =>
-    request<BootstrapPayload>('/api/body-metrics', {
-      method: 'POST',
-      body: JSON.stringify({ weightLb, date }),
-    }),
+    call<BootstrapPayload>(
+      () =>
+        request<BootstrapPayload>('/api/body-metrics', {
+          method: 'POST',
+          body: JSON.stringify({ weightLb, date }),
+        }),
+      () => localStore.logBodyWeight(weightLb, date)
+    ),
 
-  exportData: () => request<BootstrapPayload>('/api/export'),
+  exportData: () =>
+    call<BootstrapPayload>(
+      () => request<BootstrapPayload>('/api/export'),
+      () => localStore.exportData()
+    ),
 };

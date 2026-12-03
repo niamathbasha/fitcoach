@@ -340,9 +340,22 @@ export const App: React.FC = () => {
             <span>FitCoach</span>
           </div>
 
-          <div className="sync-badge" title="Cloud database sync status">
+          <div
+            className="sync-badge"
+            title={
+              api.getStorageMode() === 'cloud'
+                ? 'Synced with cloud SQLite database'
+                : 'Saved locally in your browser (static GitHub Pages mode)'
+            }
+          >
             <span className={`sync-dot ${syncing ? 'saving' : ''}`} />
-            <span>{syncing ? 'Syncing...' : 'Cloud Synced'}</span>
+            <span>
+              {syncing
+                ? 'Syncing...'
+                : api.getStorageMode() === 'cloud'
+                  ? 'Cloud Synced'
+                  : 'Saved Locally'}
+            </span>
           </div>
         </div>
       </header>
