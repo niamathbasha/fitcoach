@@ -1,20 +1,25 @@
-# FitCoach (installable web app)
+# FitCoach — Fitbod-Inspired Full-Stack Strength & Recovery App
 
-Static files only: index.html, manifest.webmanifest, sw.js, icon-192.png, icon-512.png.
+FitCoach is an installable full-stack Progressive Web App (React + TypeScript + Vite + Express + SQLite) designed around Fitbod's signature adaptive training workflow.
 
-## Put it online (free, ~2 minutes)
-- **Netlify:** go to app.netlify.com/drop and drag this whole folder in. You get an https link to share.
-- **GitHub Pages:** create a repo, upload these files, then Settings > Pages > deploy from the main branch.
-- Must be served over https for install and offline mode to work.
+## Key Features
+- **16-Muscle Recovery Heatmap**: Interactive Front & Back SVG anatomy diagram computing real-time recovery % from primary/secondary muscle volume, RPE intensity, and recovery decay curves—with manual recovery overrides and 1-click "Train Fresh Muscles".
+- **Smart Workout Generator & Progressive Overload**: Generates workouts for *Fresh Muscle Groups*, *Push/Pull/Legs*, *Upper/Lower*, *Full Body*, or custom-picked muscles. Automatically recommends next-session weights and reps using double progression, warm-up sets, superset pairing, live Epley 1RM & PR detection, and ranked exercise swaps.
+- **Multi-Gym Profiles & 24-Item Equipment Checklist**: Switch effortlessly between Commercial Gym, Home Dumbbell Gym, Garage Barbell Gym, or Travel Bodyweight setups.
+- **110+ Exercise Library & Live Logger**: Step-by-step form instructions, coaching cues, historical 1RM progression charts, More/Less/Exclude generator preferences, visual Barbell Plate Calculator (`lb` / `kg`), RPE logging, and customizable auto-starting Rest Timer.
+- **User Accounts & Cloud Database Sync**: Email/password authentication (scrypt + httpOnly sessions) backed by SQLite (`data/fitcoach.db`), syncing workouts, PRs, gyms, routines, recovery overrides, and active in-progress sessions across devices. Includes a 1-click **Demo Account** preloaded with 3 weeks of realistic training history.
 
-## Install on a phone
-- iPhone (Safari): Share > Add to Home Screen.
-- Android (Chrome): menu > Install app.
+## Running Locally
+```bash
+npm install
+npm run dev
+```
+- Frontend dev server: `http://localhost:5173`
+- Backend API server: `http://localhost:3001`
 
-## Your users' data
-Progress is stored in each person's own browser. Backup and restore codes in Profile move it between devices. Nothing is sent to a server.
-
-## Optional next steps
-- Real accounts and cross-device sync: add a backend such as Supabase or Firebase and replace the save()/load() functions in index.html.
-- App stores: wrap this PWA with PWABuilder.com or Capacitor.
-- Before wide release: add a privacy policy and keep the not-medical-advice notice.
+## Production Build & Start
+```bash
+npm run build
+npm start
+```
+The Express server serves both `/api/*` and the production PWA from `dist/` on `PORT` (default `3001`). Set `FITCOACH_DATA_DIR` to persist `fitcoach.db` on a mounted volume (e.g., Render, Railway, Fly.io, or Docker).

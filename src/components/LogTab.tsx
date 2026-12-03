@@ -1,0 +1,478 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  Bookmark,
+  Calendar,
+  ChevronRight,
+  Clock,
+  Flame,
+  Play,
+  Scale,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { MUSCLE_MAP } from '../data/muscles';
+import {
+  computeMuscleVolumeBreakdown,
+  computeStrengthScore,
+  computeWeeklyStreak,
+  ExerciseStats,
+  formatWeight,
+  toStorageLb,
+} from '../engine/analytics';
+import { BodyMetric, SavedRoutine, UserProfile, WorkoutSession } from '../types';
+
+interface LogTabProps {
+  user: UserProfile;
+  workouts: WorkoutSession[];
+  routines: SavedRoutine[];
+  bodyMetrics: BodyMetric[];
+  statsMap: Record<string, ExerciseStats>;
+  onLoadRoutine: (routine: SavedRoutine) => void;
+  onDeleteRoutine: (id: string) => Promise<void>;
+  onDeleteWorkout: (id: string) => Promise<void>;
+  onRepeatWorkout: (workout: WorkoutSession) => void;
+  onLogBodyWeight: (weightLb: number) => Promise<void>;
+}
+
+export const LogTab: React.FC<LogTabProps> = ({
+  user,
+  workouts,
+  routines,
+  bodyMetrics,
+  statsMap,
+  onLoadRoutine,
+  onDeleteRoutine,
+  onDeleteWorkout,
+  onRepeatWorkout,
+  onLogBodyWeight,
+}) => {
+  const unit = user.settings.unit;
+  const [selectedWorkout, setSelectedWorkout] = useState<WorkoutSession | null>(null);
+  const [bwInput, setBwInput] = useState('');
+
+  const strength = useMemo(
+    () => computeStrengthScore(statsMap, user.settings.bodyWeightLb, workouts),
+    [statsMap, user.settings.bodyWeightLb, workouts]
+  );
+
+  const weekly = useMemo(
+    () => computeWeeklyStreak(workouts, user.settings.weeklyGoal || 4),
+    [workouts, user.settings.weeklyGoal]
+  );
+
+  const muscleVolume = useMemo(() => computeMuscleVolumeBreakdown(workouts, 30), [workouts]);
+  const maxMuscleSets = Math.max(1, muscleVolume[0]?.sets || 1);
+  const maxWeekVol = Math.max(1000, ...weekly.weeklySeries.map((w) => w.volume));
+
+  const totalVolumeAll = useMemo(
+    () => workouts.reduce((s, w) => s + w.totalVolume, 0),
+    [workouts]
+  );
+
+  const handleSaveWeight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = parseFloat(bwInput);
+    if (!val || val <= 0) return;
+    await onLogBodyWeight(toStorageLb(val, unit));
+    setBwInput('');
+  };
+
+  // Body weight SVG polyline
+  const bwChart = useMemo(() => {
+    const pts = bodyMetrics.slice(-12);
+    if (pts.length < 2) return null;
+    const vals = pts.map((p) => formatWeight(p.weightLb, unit));
+    const min = Math.min(...vals) - 1;
+    const max = Math.max(...vals) + 1;
+    const span = Math.max(1, max - min);
+    return pts.map((p, i) => ({
+      x: 14 + (i / (pts.length - 1)) * 292,
+      y: 66 - ((vals[i] - min) / span) * 52,
+      v: vals[i],
+      date: p.date,
+    }));
+  }, [bodyMetrics, unit]);
+
+  return (
+    <div className="stack-md">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Progress &amp; Log</h1>
+          <p className="page-subtitle">
+            Strength Score, weekly volume trends, saved routines &amp; session history
+          </p>
+        </div>
+      </div>
+
+      {/* Fitbod-style Strength Score Hero */}
+      <div className="strength-hero">
+        <div className="row-between" style={{ alignItems: 'flex-start' }}>
+          <div>
+            <div className="stat-label">Strength Score</div>
+            <div className="row" style={{ marginTop: 6, alignItems: 'baseline' }}>
+              <span className="strength-score-number">{strength.overall}</span>
+              {strength.trendDelta > 0 && (
+                <span className="pill-tag pill-fresh tabular">
+                  <TrendingUp size={11} /> +{strength.trendDelta}
+                </span>
+              )}
+            </div>
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <div className="stat-label">Weekly Goal</div>
+            <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 22, marginTop: 4 }} className="tabular">
+              {weekly.thisWeekCount} / {user.settings.weeklyGoal || 4}
+            </div>
+            <div className="xs-muted">workouts this week</div>
+          </div>
+        </div>
+
+        <div className="grid-4" style={{ marginTop: 18 }}>
+          {[
+            { label: 'Push', val: strength.push },
+            { label: 'Pull', val: strength.pull },
+            { label: 'Lower', val: strength.lower },
+            { label: 'Core', val: strength.core },
+          ].map((b) => (
+            <div key={b.label}>
+              <div className="row-between" style={{ fontSize: 12, marginBottom: 4 }}>
+                <span className="muted">{b.label}</span>
+                <strong className="tabular">{b.val}</strong>
+              </div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${Math.min(100, b.val)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Quick KPI Strip */}
+      <div className="grid-3">
+        <div className="stat-card">
+          <div className="stat-label">Streak</div>
+          <div className="stat-value row" style={{ gap: 5 }}>
+            <Flame size={19} color="var(--accent)" />
+            <span>{weekly.currentStreakWeeks}w</span>
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Workouts</div>
+          <div className="stat-value">{workouts.length}</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Lifetime Vol</div>
+          <div className="stat-value" style={{ fontSize: 19 }}>
+            {Math.round(formatWeight(totalVolumeAll, unit) / 1000)}k{' '}
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{unit}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 6-Week Training Volume Bar Chart */}
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: 12 }}>
+          <h2 className="section-title">Weekly Volume ({unit})</h2>
+          <span className="xs-muted tabular">
+            This week: {formatWeight(weekly.totalVolumeThisWeek, unit).toLocaleString()} {unit}
+          </span>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(6, 1fr)',
+            gap: 8,
+            alignItems: 'end',
+            height: 112,
+          }}
+        >
+          {weekly.weeklySeries.map((wk, idx) => {
+            const pct = Math.max(6, Math.round((wk.volume / maxWeekVol) * 100));
+            const isCurrent = idx === weekly.weeklySeries.length - 1;
+            return (
+              <div
+                key={wk.label}
+                style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', gap: 5 }}
+              >
+                <span className="xs-muted tabular" style={{ fontSize: 10 }}>
+                  {wk.volume > 0 ? `${Math.round(formatWeight(wk.volume, unit) / 1000)}k` : '—'}
+                </span>
+                <div
+                  style={{
+                    width: '100%',
+                    maxWidth: 38,
+                    height: `${Math.round(pct * 0.72)}%`,
+                    minHeight: 4,
+                    borderRadius: '6px 6px 2px 2px',
+                    background: isCurrent ? 'var(--accent)' : 'var(--bg-surface-hover)',
+                  }}
+                />
+                <span className="xs-muted" style={{ fontSize: 11 }}>
+                  {wk.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 30-Day Muscle Volume Distribution */}
+      {muscleVolume.length > 0 && (
+        <div className="card">
+          <div className="row-between" style={{ marginBottom: 10 }}>
+            <h2 className="section-title">30-Day Muscle Balance</h2>
+            <span className="xs-muted">Working sets</span>
+          </div>
+          <div className="stack-sm">
+            {muscleVolume.slice(0, 6).map((row) => (
+              <div key={row.muscleId}>
+                <div className="row-between" style={{ fontSize: 13, marginBottom: 4 }}>
+                  <span>{MUSCLE_MAP[row.muscleId]?.name || row.muscleId}</span>
+                  <strong className="tabular">{row.sets} sets</strong>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${Math.round((row.sets / maxMuscleSets) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Body Weight Tracker */}
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: 10 }}>
+          <h2 className="section-title row" style={{ gap: 6 }}>
+            <Scale size={15} color="var(--accent)" /> Body Weight
+          </h2>
+          {bodyMetrics.length > 0 && (
+            <strong className="tabular" style={{ fontSize: 14 }}>
+              {formatWeight(bodyMetrics[bodyMetrics.length - 1].weightLb, unit)} {unit}
+            </strong>
+          )}
+        </div>
+        <form className="row" onSubmit={handleSaveWeight} style={{ marginBottom: bwChart ? 10 : 0 }}>
+          <input
+            type="number"
+            step="0.1"
+            className="input tabular"
+            placeholder={`Log today's weight (${unit})`}
+            value={bwInput}
+            onChange={(e) => setBwInput(e.target.value)}
+          />
+          <button type="submit" className="btn btn-secondary">
+            Save
+          </button>
+        </form>
+        {bwChart && (
+          <svg viewBox="0 0 320 76" width="100%" height="76">
+            <polyline
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={bwChart.map((p) => `${p.x},${p.y}`).join(' ')}
+            />
+            {bwChart.map((p, i) => (
+              <circle key={i} cx={p.x} cy={p.y} r="3.2" fill="var(--accent)" />
+            ))}
+          </svg>
+        )}
+      </div>
+
+      {/* Saved Routines */}
+      <div>
+        <div className="section-header">
+          <h2 className="section-title row" style={{ gap: 6 }}>
+            <Bookmark size={15} color="var(--accent)" /> Saved Routines ({routines.length})
+          </h2>
+        </div>
+        {routines.length === 0 ? (
+          <div className="card card-compact muted">
+            No saved routines yet. Save any generated or custom workout from the Workout tab!
+          </div>
+        ) : (
+          <div className="stack-sm">
+            {routines.map((rt) => (
+              <div key={rt.id} className="card card-compact row-between">
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ fontSize: 14.5 }}>{rt.name}</strong>
+                  <div className="xs-muted" style={{ marginTop: 2 }}>
+                    {rt.exercises.length} exercises{rt.description ? ` · ${rt.description}` : ''}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn btn-primary btn-sm" onClick={() => onLoadRoutine(rt)}>
+                    <Play size={13} /> Load
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Delete routine"
+                    onClick={() => onDeleteRoutine(rt.id)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Workout History */}
+      <div>
+        <div className="section-header">
+          <h2 className="section-title row" style={{ gap: 6 }}>
+            <Calendar size={15} color="var(--accent)" /> Workout History
+          </h2>
+        </div>
+        {workouts.length === 0 ? (
+          <div className="card" style={{ textAlign: 'center', padding: 28 }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>No workouts logged yet</div>
+            <div className="muted">Complete your first session on the Workout tab to unlock analytics.</div>
+          </div>
+        ) : (
+          <div className="stack-sm">
+            {workouts.map((w) => (
+              <div
+                key={w.id}
+                className="card card-compact row-between"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setSelectedWorkout(w)}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <strong style={{ fontSize: 14.5 }}>{w.title}</strong>
+                    {w.prs && w.prs.length > 0 && (
+                      <span className="pill-tag pill-pr">
+                        <Award size={10} /> {w.prs.length} PR
+                      </span>
+                    )}
+                  </div>
+                  <div className="xs-muted" style={{ marginTop: 4 }}>
+                    {new Date(w.completedAt).toLocaleDateString(undefined, {
+                      weekday: 'short',
+                      month: 'short',
+                      day: 'numeric',
+                    })}{' '}
+                    · {w.exercises.length} exercises · {w.totalSets} sets ·{' '}
+                    {formatWeight(w.totalVolume, unit).toLocaleString()} {unit}
+                  </div>
+                </div>
+                <ChevronRight size={17} color="var(--text-muted)" />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Workout Detail Modal */}
+      {selectedWorkout && (
+        <div className="modal-backdrop" onClick={() => setSelectedWorkout(null)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 className="modal-title">{selectedWorkout.title}</h3>
+                <div className="xs-muted" style={{ marginTop: 3 }}>
+                  {new Date(selectedWorkout.completedAt).toLocaleString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}
+                </div>
+              </div>
+              <button className="icon-btn" onClick={() => setSelectedWorkout(null)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid-3" style={{ marginBottom: 14 }}>
+              <div className="stat-card">
+                <div className="stat-label">Volume</div>
+                <div className="stat-value" style={{ fontSize: 18 }}>
+                  {formatWeight(selectedWorkout.totalVolume, unit).toLocaleString()} {unit}
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-label">Duration</div>
+                <div className="stat-value row" style={{ fontSize: 18, gap: 4 }}>
+                  <Clock size={14} /> {Math.round(selectedWorkout.durationSec / 60)}m
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-label">Effort</div>
+                <div className="stat-value" style={{ fontSize: 18 }}>
+                  RPE {selectedWorkout.perceivedExertion}
+                </div>
+              </div>
+            </div>
+
+            {selectedWorkout.notes && (
+              <div
+                className="card card-compact"
+                style={{ marginBottom: 14, fontSize: 13, color: 'var(--text-secondary)' }}
+              >
+                {selectedWorkout.notes}
+              </div>
+            )}
+
+            <div className="stack-sm" style={{ marginBottom: 16 }}>
+              {selectedWorkout.exercises.map((ex, i) => (
+                <div key={`${ex.exerciseId}-${i}`} className="card card-compact">
+                  <strong style={{ fontSize: 14 }}>{ex.name}</strong>
+                  <div className="stack-sm" style={{ marginTop: 6, gap: 4 }}>
+                    {ex.sets.map((s, sIdx) => (
+                      <div key={sIdx} className="row-between xs-muted tabular">
+                        <span>{s.isWarmup ? 'Warm-up' : `Set ${sIdx + 1}`}</span>
+                        <span>
+                          {s.weight > 0
+                            ? `${formatWeight(s.weight, unit)} ${unit} × ${s.reps}`
+                            : s.durationSec > 0
+                              ? `${s.durationSec}s`
+                              : `${s.reps} reps`}{' '}
+                          · RPE {s.rpe || 8}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="row">
+              <button
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  onRepeatWorkout(selectedWorkout);
+                  setSelectedWorkout(null);
+                }}
+              >
+                <Play size={15} /> Repeat Workout
+              </button>
+              <button
+                className="btn btn-danger"
+                onClick={async () => {
+                  if (confirm('Delete this workout from history?')) {
+                    await onDeleteWorkout(selectedWorkout.id);
+                    setSelectedWorkout(null);
+                  }
+                }}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
