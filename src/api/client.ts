@@ -15,6 +15,10 @@ let backendState: 'unknown' | 'cloud' | 'local' = 'unknown';
 
 async function detectBackend(): Promise<'cloud' | 'local'> {
   if (backendState !== 'unknown') return backendState;
+  if (!API_BASE && typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+    backendState = 'local';
+    return 'local';
+  }
   try {
     const res = await fetch(`${API_BASE}/api/health`, {
       credentials: 'include',
