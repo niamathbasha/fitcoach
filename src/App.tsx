@@ -20,6 +20,7 @@ import { LogTab } from './components/LogTab';
 import { MobileHealthSyncModal } from './components/MobileHealthSyncModal';
 import { ProfileTab } from './components/ProfileTab';
 import { RecoveryTab } from './components/RecoveryTab';
+import { WorkoutSummaryCardModal } from './components/WorkoutSummaryCardModal';
 import { WorkoutTab } from './components/WorkoutTab';
 import { EXERCISE_MAP } from './data/exercises';
 import { buildExerciseStatsMap, buildWorkoutHistoryGroups } from './engine/analytics';
@@ -61,6 +62,7 @@ export const App: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [regenSeed, setRegenSeed] = useState(0);
+  const [trophySummaryWorkout, setTrophySummaryWorkout] = useState<WorkoutSession | null>(null);
   const [mobileSyncWorkout, setMobileSyncWorkout] = useState<WorkoutSession | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
@@ -281,14 +283,14 @@ export const App: React.FC = () => {
 
       setData(updated);
       setActiveWorkout(null); // triggers next fresh-muscle workout generation automatically
-      setTab('recovery');
+      setTab('log');
       if (updated.workouts[0]) {
-        setMobileSyncWorkout(updated.workouts[0]);
+        setTrophySummaryWorkout(updated.workouts[0]);
       }
       showToast(
         payload.prs.length > 0
-          ? `Workout synced! ${payload.prs.length} new PR${payload.prs.length > 1 ? 's' : ''} logged`
-          : 'Workout synced & muscle recovery updated'
+          ? `Workout synced! ${payload.prs.length} new PR${payload.prs.length > 1 ? 's' : ''} & trophy unlocked!`
+          : 'Workout complete! Trophy summary ready to share'
       );
     } finally {
       setSyncing(false);
@@ -754,6 +756,19 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      {/* Post-Workout Trophy Rewards & Shareable Picture Card */}
+      {trophySummaryWorkout && (
+        <WorkoutSummaryCardModal
+          workout={trophySummaryWorkout}
+          allWorkouts={data.workouts}
+          athleteName={data.user.name}
+          bodyWeightLb={data.user.settings.bodyWeightLb}
+          unit={data.user.settings.unit}
+          onOpenMobileHealth={(w) => setMobileSyncWorkout(w)}
+          onClose={() => setTrophySummaryWorkout(null)}
+        />
+      )}
+
       {/* Post-Workout Update to Mobile (Apple Health / TCX / Calendar / Share) */}
       {mobileSyncWorkout && (
         <MobileHealthSyncModal
@@ -789,7 +804,7 @@ export const App: React.FC = () => {
             id="nav-log"
           >
             <BarChart3 size={20} />
-            <span>Log</span>
+            <span>History</span>
           </button>
           <button
             className={`nav-btn ${tab === 'exercises' ? 'active' : ''}`}

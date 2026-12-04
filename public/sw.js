@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fitcoach-v4';
+const CACHE_NAME = 'fitcoach-v5';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

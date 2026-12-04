@@ -1233,3 +1233,51 @@ input[type='range'] {
     padding: 9px 12px;
   }
 }
+
+/* ==================== TROPHY & SHAREABLE PICTURE CARD ==================== */
+.trophy-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+
+.trophy-icon-circle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(250, 204, 21, 0.45);
+  background: rgba(0, 0, 0, 0.25);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.share-card-preview-frame {
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: #090c14;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+}
+
+.share-card-preview-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 460px;
+  object-fit: contain;
+  margin: 0 auto;
+}
+
+.trophy-cabinet-card {
+  background: linear-gradient(
+    135deg,
+    rgba(250, 204, 21, 0.13) 0%,
+    rgba(244, 63, 94, 0.08) 55%,
+    var(--bg-surface) 100%
+  );
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}

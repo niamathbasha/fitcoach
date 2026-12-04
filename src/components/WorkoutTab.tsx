@@ -163,6 +163,7 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showCoachModal, setShowCoachModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historyScope, setHistoryScope] = useState<'this' | 'all'>('this');
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
@@ -180,6 +181,11 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
     () => getWorkoutHistoryForTitle(workouts, workout.title),
     [workouts, workout.title]
   );
+
+  const openHistoryModal = () => {
+    setHistoryScope(thisWorkoutHistory.length > 0 ? 'this' : 'all');
+    setShowHistoryModal(true);
+  };
 
   // Add exercise search state
   const [addQuery, setAddQuery] = useState('');
@@ -487,8 +493,8 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
         <div className="row" style={{ gap: 6, flexShrink: 0 }}>
           <button
             className="icon-btn"
-            title="View history for this workout"
-            onClick={() => setShowHistoryModal(true)}
+            title="View workout history"
+            onClick={openHistoryModal}
             id="btn-workout-history"
           >
             <History size={16} />
@@ -545,11 +551,11 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
 
         <button
           className="config-pill"
-          onClick={() => setShowHistoryModal(true)}
+          onClick={openHistoryModal}
           id="btn-workout-history-pill"
         >
           <History size={13} color="var(--accent)" />
-          History{thisWorkoutHistory.length > 0 ? ` (${thisWorkoutHistory.length})` : ''}
+          History ({workouts.length})
         </button>
 
         {liveCoachWorkouts.length > 0 && (
@@ -1467,158 +1473,183 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
         </div>
       )}
 
-      {/* ==================== PER-WORKOUT HISTORY MODAL ==================== */}
-      {showHistoryModal && (
-        <div className="modal-backdrop" onClick={() => setShowHistoryModal(false)}>
-          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h3 className="modal-title row" style={{ gap: 7 }}>
-                  <History size={18} color="var(--accent)" />
-                  Workout History
-                </h3>
-                <div className="xs-muted" style={{ marginTop: 2 }}>
-                  {workout.title}
+      {/* ==================== PER-WORKOUT & ALL WORKOUT HISTORY MODAL ==================== */}
+      {showHistoryModal && (() => {
+        const displayedHistory = historyScope === 'this' ? thisWorkoutHistory : workouts;
+        return (
+          <div className="modal-backdrop" onClick={() => setShowHistoryModal(false)}>
+            <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div>
+                  <h3 className="modal-title row" style={{ gap: 7 }}>
+                    <History size={18} color="var(--accent)" />
+                    Workout History
+                  </h3>
+                  <div className="xs-muted" style={{ marginTop: 2 }}>
+                    {historyScope === 'this' ? workout.title : 'All completed workouts'}
+                  </div>
                 </div>
+                <button className="icon-btn" onClick={() => setShowHistoryModal(false)}>
+                  <X size={18} />
+                </button>
               </div>
-              <button className="icon-btn" onClick={() => setShowHistoryModal(false)}>
-                <X size={18} />
-              </button>
-            </div>
 
-            {thisWorkoutHistory.length === 0 ? (
-              <div className="card card-compact" style={{ textAlign: 'center', padding: 24 }}>
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>No prior sessions for this workout</div>
-                <div className="xs-muted">
-                  Complete and save this workout once — next time you start it, your weights and reps
-                  will automatically pre-fill from your previous session.
-                </div>
+              <div className="auth-tabs" style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={`auth-tab ${historyScope === 'this' ? 'active' : ''}`}
+                  onClick={() => setHistoryScope('this')}
+                >
+                  This Workout ({thisWorkoutHistory.length})
+                </button>
+                <button
+                  type="button"
+                  className={`auth-tab ${historyScope === 'all' ? 'active' : ''}`}
+                  onClick={() => setHistoryScope('all')}
+                >
+                  All History ({workouts.length})
+                </button>
               </div>
-            ) : (
-              <div className="stack-sm">
-                <div className="grid-3">
-                  <div className="stat-card" style={{ padding: '8px 10px' }}>
-                    <div className="stat-label">Sessions</div>
-                    <div className="stat-value" style={{ fontSize: 18 }}>
-                      {thisWorkoutHistory.length}
-                    </div>
+
+              {displayedHistory.length === 0 ? (
+                <div className="card card-compact" style={{ textAlign: 'center', padding: 24 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    {historyScope === 'this'
+                      ? 'No prior sessions with this exact workout name'
+                      : 'No workouts logged yet'}
                   </div>
-                  <div className="stat-card" style={{ padding: '8px 10px' }}>
-                    <div className="stat-label">Best Vol</div>
-                    <div className="stat-value" style={{ fontSize: 16 }}>
-                      {formatWeight(
-                        Math.max(...thisWorkoutHistory.map((s) => s.totalVolume || 0)),
-                        unit
-                      ).toLocaleString()}{' '}
-                      {unit}
-                    </div>
-                  </div>
-                  <div className="stat-card" style={{ padding: '8px 10px' }}>
-                    <div className="stat-label">Avg Time</div>
-                    <div className="stat-value" style={{ fontSize: 18 }}>
-                      {Math.max(
-                        1,
-                        Math.round(
-                          thisWorkoutHistory.reduce((sum, s) => sum + (s.durationSec || 0), 0) /
-                            thisWorkoutHistory.length /
-                            60
-                        )
-                      )}
-                      m
-                    </div>
+                  <div className="xs-muted">
+                    {historyScope === 'this' && workouts.length > 0
+                      ? 'Tap "All History" above to see all your past workouts, or complete this workout once to track it here.'
+                      : 'Complete and save a workout once — next time you start it, your weights and reps will automatically pre-fill.'}
                   </div>
                 </div>
+              ) : (
+                <div className="stack-sm">
+                  <div className="grid-3">
+                    <div className="stat-card" style={{ padding: '8px 10px' }}>
+                      <div className="stat-label">Sessions</div>
+                      <div className="stat-value" style={{ fontSize: 18 }}>
+                        {displayedHistory.length}
+                      </div>
+                    </div>
+                    <div className="stat-card" style={{ padding: '8px 10px' }}>
+                      <div className="stat-label">Best Vol</div>
+                      <div className="stat-value" style={{ fontSize: 16 }}>
+                        {formatWeight(
+                          Math.max(...displayedHistory.map((s) => s.totalVolume || 0)),
+                          unit
+                        ).toLocaleString()}{' '}
+                        {unit}
+                      </div>
+                    </div>
+                    <div className="stat-card" style={{ padding: '8px 10px' }}>
+                      <div className="stat-label">Avg Time</div>
+                      <div className="stat-value" style={{ fontSize: 18 }}>
+                        {Math.max(
+                          1,
+                          Math.round(
+                            displayedHistory.reduce((sum, s) => sum + (s.durationSec || 0), 0) /
+                              displayedHistory.length /
+                              60
+                          )
+                        )}
+                        m
+                      </div>
+                    </div>
+                  </div>
 
-                {thisWorkoutHistory.map((session, idx) => {
-                  const prior = thisWorkoutHistory[idx + 1];
-                  const volDiff = prior ? session.totalVolume - prior.totalVolume : null;
-                  return (
-                    <div key={session.id} className="card card-compact stack-sm">
-                      <div className="row-between">
-                        <div>
-                          <strong style={{ fontSize: 13.5 }}>
-                            {new Date(session.completedAt).toLocaleDateString(undefined, {
-                              weekday: 'short',
-                              month: 'short',
-                              day: 'numeric',
-                              year: 'numeric',
-                            })}
-                          </strong>
-                          <div className="xs-muted tabular" style={{ marginTop: 2 }}>
-                            {Math.max(1, Math.round(session.durationSec / 60))}m ·{' '}
-                            {formatWeight(session.totalVolume, unit).toLocaleString()} {unit} · RPE{' '}
-                            {session.perceivedExertion}
-                            {volDiff !== null && volDiff !== 0 && (
-                              <span
-                                style={{
-                                  marginLeft: 6,
-                                  color: volDiff > 0 ? 'var(--fresh)' : 'var(--recovering)',
-                                  fontWeight: 700,
-                                }}
-                              >
-                                ({volDiff > 0 ? '+' : ''}
-                                {formatWeight(volDiff, unit).toLocaleString()} {unit})
-                              </span>
-                            )}
+                  {displayedHistory.map((session, idx) => {
+                    const prior = historyScope === 'this' ? displayedHistory[idx + 1] : null;
+                    const volDiff = prior ? session.totalVolume - prior.totalVolume : null;
+                    return (
+                      <div key={session.id} className="card card-compact stack-sm">
+                        <div className="row-between">
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ fontSize: 13.5 }}>
+                              {historyScope === 'all' ? `${session.title} · ` : ''}
+                              {new Date(session.completedAt).toLocaleDateString(undefined, {
+                                weekday: 'short',
+                                month: 'short',
+                                day: 'numeric',
+                              })}
+                            </strong>
+                            <div className="xs-muted tabular" style={{ marginTop: 2 }}>
+                              {Math.max(1, Math.round(session.durationSec / 60))}m ·{' '}
+                              {formatWeight(session.totalVolume, unit).toLocaleString()} {unit} · RPE{' '}
+                              {session.perceivedExertion}
+                              {volDiff !== null && volDiff !== 0 && (
+                                <span
+                                  style={{
+                                    marginLeft: 6,
+                                    color: volDiff > 0 ? 'var(--fresh)' : 'var(--recovering)',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  ({volDiff > 0 ? '+' : ''}
+                                  {formatWeight(volDiff, unit).toLocaleString()} {unit})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="row" style={{ gap: 5, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                onRepeatWorkout(session);
+                                setShowHistoryModal(false);
+                              }}
+                              title="Load weights & sets from this session"
+                            >
+                              <Play size={12} /> Load Weights
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Remove this logged workout"
+                              onClick={async () => {
+                                if (confirm('Remove this whole workout from history?')) {
+                                  await onDeleteWorkout(session.id);
+                                }
+                              }}
+                            >
+                              <Trash2 size={14} color="var(--fatigued)" />
+                            </button>
                           </div>
                         </div>
-                        <div className="row" style={{ gap: 5 }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              onRepeatWorkout(session);
-                              setShowHistoryModal(false);
-                            }}
-                            title="Load weights & sets from this session"
-                          >
-                            <Play size={12} /> Load Weights
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Remove this logged workout"
-                            onClick={async () => {
-                              if (confirm('Remove this whole workout from history?')) {
-                                await onDeleteWorkout(session.id);
-                              }
-                            }}
-                          >
-                            <Trash2 size={14} color="var(--fatigued)" />
-                          </button>
+
+                        <div className="stack-sm" style={{ gap: 4 }}>
+                          {session.exercises.map((ex, eIdx) => {
+                            const work = ex.sets.filter((s) => !s.isWarmup);
+                            const setsSummary = work
+                              .map((s) =>
+                                s.weight > 0
+                                  ? `${formatWeight(s.weight, unit)}×${s.reps}`
+                                  : s.durationSec > 0
+                                    ? `${s.durationSec}s`
+                                    : `${s.reps}r`
+                              )
+                              .join(', ');
+                            return (
+                              <div key={`${ex.exerciseId}-${eIdx}`} className="row-between xs-muted tabular">
+                                <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                                  {ex.name}
+                                </span>
+                                <span>{setsSummary || '—'}</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-
-                      <div className="stack-sm" style={{ gap: 4 }}>
-                        {session.exercises.map((ex, eIdx) => {
-                          const work = ex.sets.filter((s) => !s.isWarmup);
-                          const setsSummary = work
-                            .map((s) =>
-                              s.weight > 0
-                                ? `${formatWeight(s.weight, unit)}×${s.reps}`
-                                : s.durationSec > 0
-                                  ? `${s.durationSec}s`
-                                  : `${s.reps}r`
-                            )
-                            .join(', ');
-                          return (
-                            <div key={`${ex.exerciseId}-${eIdx}`} className="row-between xs-muted tabular">
-                              <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                                {ex.name}
-                              </span>
-                              <span>{setsSummary || '—'}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ==================== REMOVE WHOLE WORKOUT CONFIRM MODAL ==================== */}
       {showDiscardModal && (
