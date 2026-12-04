@@ -379,10 +379,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* ==================== USERS & ROLES MANAGER ==================== */}
       {section === 'users' && (
         <div className="stack-sm">
+          {api.getStorageMode() === 'local' && (
+            <div className="card card-compact stack-sm" style={{ borderColor: 'var(--recovering)' }}>
+              <strong style={{ fontSize: 13.5, color: 'var(--recovering)' }}>
+                Local Browser Mode — Showing accounts on this browser only
+              </strong>
+              <p className="xs-muted" style={{ margin: 0, lineHeight: 1.45 }}>
+                This site is currently running without a cloud database, so people who register on
+                other phones or browsers are saved only on their own device. To see{' '}
+                <strong>all registered users across every device</strong>, add{' '}
+                <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to your
+                GitHub repository Secrets (and run <code>supabase/schema.sql</code>), or use the
+                Node + SQLite backend server.
+              </p>
+            </div>
+          )}
+
           <div className="row-between">
             <span className="row muted" style={{ gap: 6 }}>
               <Users size={15} color="var(--accent)" />
-              {usersLoading ? 'Loading users...' : `${users.length} registered user${users.length === 1 ? '' : 's'}`}
+              {usersLoading
+                ? 'Loading users...'
+                : `${users.length} registered user${users.length === 1 ? '' : 's'}${
+                    api.getStorageMode() === 'local'
+                      ? ' (this browser)'
+                      : api.getStorageMode() === 'supabase'
+                        ? ' (Supabase Cloud)'
+                        : ' (SQLite Server)'
+                  }`}
             </span>
             <button type="button" className="btn btn-ghost btn-sm" onClick={loadUsers}>
               Refresh

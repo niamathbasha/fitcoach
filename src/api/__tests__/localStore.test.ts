@@ -161,4 +161,19 @@ describe('Static / GitHub Pages Local Store', () => {
       })
     ).rejects.toThrow(/Admin access required/i);
   });
+
+  it('auto-heals legacy owner admin role in localStorage so listUsers works without re-login', async () => {
+    await localStore.register('Regular Athlete', 'athlete@test.com', 'Athlete123!');
+    await localStore.logout();
+    const admin = await localStore.register('Niamath', 'niamathbasha@gmail.com', 'OwnerPass123!');
+
+    // Simulate legacy stored DB where owner was previously saved with role: 'user'
+    const raw = JSON.parse(memory.get('fitcoach_static_db_v2') || '{}');
+    raw.accounts[admin.user.id].role = 'user';
+    memory.set('fitcoach_static_db_v2', JSON.stringify(raw));
+
+    const { users } = await localStore.listUsers();
+    expect(users.map((u) => u.email)).toContain('athlete@test.com');
+    expect(users.map((u) => u.email)).toContain('niamathbasha@gmail.com');
+  });
 });

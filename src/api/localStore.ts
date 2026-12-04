@@ -661,6 +661,10 @@ function requireCurrentAccount(db: LocalDatabase): StoredAccount {
 
 function requireAdminAccount(db: LocalDatabase): StoredAccount {
   const acc = requireCurrentAccount(db);
+  if (acc.email.toLowerCase() === OWNER_ADMIN_EMAIL && acc.role !== 'admin') {
+    acc.role = 'admin';
+    writeDb(db);
+  }
   if (acc.role !== 'admin') {
     throw new Error('Admin access required.');
   }
@@ -671,6 +675,13 @@ export const localStore = {
   getMe: async (): Promise<BootstrapPayload> => {
     const db = readDb();
     const acc = requireCurrentAccount(db);
+    if (acc.email.toLowerCase() === OWNER_ADMIN_EMAIL && acc.role !== 'admin') {
+      acc.role = 'admin';
+      writeDb(db);
+    } else if (acc.id === 'demo-user' && acc.role !== 'user') {
+      acc.role = 'user';
+      writeDb(db);
+    }
     return toBootstrap(acc, db);
   },
 
