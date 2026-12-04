@@ -1,15 +1,19 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Building2,
   Check,
   Cloud,
+  Copy,
   Download,
+  HeartPulse,
   LogOut,
   Moon,
   Plus,
   ShieldCheck,
+  Smartphone,
   Sun,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -34,6 +38,8 @@ interface ProfileTabProps {
   onActivateGym: (id: string) => Promise<void>;
   onDeleteGym: (id: string) => Promise<void>;
   onExportData: () => Promise<void>;
+  onCopyTransferCode: () => Promise<void>;
+  onImportBackup: (raw: string) => Promise<void>;
   onOpenAdmin?: () => void;
   onLogout: () => Promise<void>;
 }
@@ -52,12 +58,44 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onActivateGym,
   onDeleteGym,
   onExportData,
+  onCopyTransferCode,
+  onImportBackup,
   onOpenAdmin,
   onLogout,
 }) => {
   const [editingGym, setEditingGym] = useState<Partial<GymProfile> | null>(null);
   const [isCreatingGym, setIsCreatingGym] = useState(false);
   const [savingGym, setSavingGym] = useState(false);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [transferInput, setTransferInput] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportText = async (raw: string) => {
+    setImportError('');
+    setImporting(true);
+    try {
+      await onImportBackup(raw);
+      setTransferInput('');
+      setShowPasteBox(false);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to import backup');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await handleImportText(text);
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const openNewGym = () => {
     setIsCreatingGym(true);
@@ -289,15 +327,89 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         </div>
       </div>
 
-      {/* Data Export */}
-      <div className="card row-between">
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>Export Training Data</div>
-          <div className="xs-muted">Download a complete JSON copy of your workouts, PRs &amp; gyms</div>
+      {/* Mobile Health & Device Sync */}
+      <div className="card stack-sm">
+        <div className="row" style={{ gap: 7 }}>
+          <HeartPulse size={17} color="var(--accent)" />
+          <h2 className="section-title" style={{ margin: 0 }}>
+            Mobile Health &amp; Device Sync
+          </h2>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={onExportData}>
-          <Download size={14} /> Export JSON
-        </button>
+        <p className="xs-muted" style={{ margin: 0, lineHeight: 1.45 }}>
+          After finishing any workout (or from <strong>Log → Workout History</strong>), tap{' '}
+          <strong>Update to Mobile</strong> to send workout type, time spent, and estimated calories
+          to <strong>Apple Health</strong> (iOS Shortcut), <strong>.TCX</strong> (Strava / Garmin /
+          Google Fit), or your <strong>Phone Calendar</strong>.
+        </p>
+
+        <div className="grid-2" style={{ marginTop: 4 }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onCopyTransferCode}
+            id="btn-copy-transfer-code"
+          >
+            <Copy size={14} /> Copy Transfer Code
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onExportData}
+            id="btn-export-json"
+          >
+            <Download size={14} /> Export JSON
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+            id="btn-import-json"
+          >
+            <Upload size={14} /> {importing ? 'Importing...' : 'Import JSON File'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setShowPasteBox((v) => !v);
+              setImportError('');
+            }}
+            id="btn-toggle-paste-code"
+          >
+            <Smartphone size={14} /> {showPasteBox ? 'Hide Paste Box' : 'Paste Transfer Code'}
+          </button>
+        </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={handleImportFile}
+        />
+
+        {importError && <div className="error-banner">{importError}</div>}
+
+        {showPasteBox && (
+          <div className="stack-sm" style={{ marginTop: 4 }}>
+            <textarea
+              className="textarea"
+              rows={3}
+              placeholder="Paste a FitCoach transfer code (FC2:...) or exported JSON backup here..."
+              value={transferInput}
+              onChange={(e) => setTransferInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm btn-block"
+              disabled={importing || !transferInput.trim()}
+              onClick={() => handleImportText(transferInput)}
+            >
+              <Check size={14} /> {importing ? 'Restoring...' : 'Restore & Merge Workouts'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Edit / Create Gym Modal */}

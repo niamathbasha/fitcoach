@@ -1208,3 +1208,28 @@ input[type='range'] {
 .switch.on::after {
   transform: translateX(20px);
 }
+
+/* Mobile ergonomics: prevent iOS Safari input auto-zoom & ensure comfortable touch targets */
+@media (max-width: 600px) {
+  .input,
+  .select,
+  .textarea,
+  .set-input {
+    font-size: 16px;
+  }
+
+  .set-input,
+  .rpe-select,
+  .set-check-btn,
+  .set-index-btn {
+    height: 40px;
+  }
+
+  .set-check-btn {
+    width: 40px;
+  }
+
+  .config-pill {
+    padding: 9px 12px;
+  }
+}

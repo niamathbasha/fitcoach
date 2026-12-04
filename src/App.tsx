@@ -13,6 +13,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { ExercisesTab } from './components/ExercisesTab';
 import { LogTab } from './components/LogTab';
+import { MobileHealthSyncModal } from './components/MobileHealthSyncModal';
 import { ProfileTab } from './components/ProfileTab';
 import { RecoveryTab } from './components/RecoveryTab';
 import { WorkoutTab } from './components/WorkoutTab';
@@ -38,6 +39,11 @@ import {
   UserSettings,
   WorkoutSession,
 } from './types';
+import {
+  encodeTransferCode,
+  parseSharedWorkoutsFromHash,
+  parseTransferBackup,
+} from './utils/mobileSync';
 
 type NavTab = 'workout' | 'recovery' | 'log' | 'exercises' | 'profile' | 'admin';
 
@@ -49,6 +55,7 @@ export const App: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [regenSeed, setRegenSeed] = useState(0);
+  const [mobileSyncWorkout, setMobileSyncWorkout] = useState<WorkoutSession | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -59,13 +66,25 @@ export const App: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   };
 
-  // Bootstrap existing cloud session
+  // Bootstrap existing cloud session (and apply any #import-workout=... mobile link)
   useEffect(() => {
+    const sharedFromHash = parseSharedWorkoutsFromHash(window.location.hash);
+    let importedSharedCount = 0;
+    if (sharedFromHash && sharedFromHash.length > 0) {
+      importedSharedCount = api.importSharedWorkoutsToLocal(sharedFromHash);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+
     api
       .getMe()
       .then((payload) => {
         setData(payload);
         setActiveWorkout(payload.activeWorkout || null);
+        if (importedSharedCount > 0) {
+          showToast(
+            `Imported ${importedSharedCount} Coach Workout${importedSharedCount > 1 ? 's' : ''} to mobile`
+          );
+        }
       })
       .catch(() => {
         setData(null);
@@ -230,6 +249,9 @@ export const App: React.FC = () => {
       setData(updated);
       setActiveWorkout(null); // triggers next fresh-muscle workout generation automatically
       setTab('recovery');
+      if (updated.workouts[0]) {
+        setMobileSyncWorkout(updated.workouts[0]);
+      }
       showToast(
         payload.prs.length > 0
           ? `Workout synced! ${payload.prs.length} new PR${payload.prs.length > 1 ? 's' : ''} logged`
@@ -312,6 +334,31 @@ export const App: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     showToast('Backup exported');
+  };
+
+  const handleCopyTransferCode = async () => {
+    const exported = await api.exportData();
+    const code = encodeTransferCode(exported);
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast('Mobile transfer code copied — paste on your phone in Profile');
+    } catch {
+      window.prompt('Copy your FitCoach transfer code:', code);
+    }
+  };
+
+  const handleImportBackup = async (raw: string) => {
+    const parsed = parseTransferBackup(raw);
+    setSyncing(true);
+    try {
+      const updated = await api.importBackup(parsed);
+      setData(updated);
+      showToast(
+        `Synced ${parsed.workouts?.length || 0} workouts & ${parsed.gyms?.length || 0} gyms`
+      );
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const handleLoadPublishedWorkout = (pw: PublishedWorkout) => {
@@ -565,11 +612,23 @@ export const App: React.FC = () => {
               showToast('Gym profile deleted');
             }}
             onExportData={handleExportData}
+            onCopyTransferCode={handleCopyTransferCode}
+            onImportBackup={handleImportBackup}
             onOpenAdmin={data.user.role === 'admin' ? () => setTab('admin') : undefined}
             onLogout={handleLogout}
           />
         )}
       </main>
+
+      {/* Post-Workout Update to Mobile (Apple Health / TCX / Calendar / Share) */}
+      {mobileSyncWorkout && (
+        <MobileHealthSyncModal
+          workout={mobileSyncWorkout}
+          bodyWeightLb={data.user.settings.bodyWeightLb}
+          unit={data.user.settings.unit}
+          onClose={() => setMobileSyncWorkout(null)}
+        />
+      )}
 
       {/* Fitbod-style Bottom Tab Bar */}
       <nav className="bottom-nav" aria-label="Primary navigation">

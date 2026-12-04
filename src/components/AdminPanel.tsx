@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Share2,
   Shield,
   ShieldCheck,
   Trash2,
@@ -17,6 +18,7 @@ import { api } from '../api/client';
 import { EXERCISE_MAP } from '../data/exercises';
 import { MUSCLE_MAP, PRIMARY_DISPLAY_MUSCLES } from '../data/muscles';
 import { searchExercises } from '../engine/workoutGenerator';
+import { buildMobileWorkoutShareUrl } from '../utils/mobileSync';
 import {
   AdminUserSummary,
   ExperienceLevel,
@@ -286,6 +288,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
 
                     <div className="row" style={{ gap: 5, flexShrink: 0 }}>
+                      {w.isPublished && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Send this workout link to mobile"
+                          onClick={async () => {
+                            const url = buildMobileWorkoutShareUrl([w]);
+                            if (navigator.share) {
+                              try {
+                                await navigator.share({
+                                  title: w.title,
+                                  text: `Open to load "${w.title}" in FitCoach`,
+                                  url,
+                                });
+                                return;
+                              } catch {
+                                return;
+                              }
+                            }
+                            try {
+                              await navigator.clipboard.writeText(url);
+                              alert('Mobile sync link copied! Open it on your phone to add this workout.');
+                            } catch {
+                              prompt('Copy this mobile sync link:', url);
+                            }
+                          }}
+                        >
+                          <Share2 size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="icon-btn"

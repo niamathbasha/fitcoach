@@ -341,6 +341,26 @@ export const api = {
       local: () => localStore.exportData(),
     }),
 
+  importBackup: (payload: {
+    gyms?: GymProfile[];
+    workouts?: BootstrapPayload['workouts'];
+    routines?: BootstrapPayload['routines'];
+    publishedWorkouts?: PublishedWorkout[];
+    bodyMetrics?: BootstrapPayload['bodyMetrics'];
+  }) =>
+    dispatch({
+      supabase: () => supabaseStore.importBackup(payload),
+      cloud: () =>
+        request<BootstrapPayload>('/api/import', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      local: () => localStore.importBackup(payload),
+    }),
+
+  importSharedWorkoutsToLocal: (workouts: PublishedWorkout[]) =>
+    localStore.importSharedWorkouts(workouts),
+
   createPublishedWorkout: (payload: {
     title: string;
     description: string;

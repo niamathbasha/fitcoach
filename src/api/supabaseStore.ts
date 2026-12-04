@@ -908,6 +908,82 @@ export function createSupabaseStore(clientProvider: () => SupabaseClient = getSu
         syncedAt: Date.now(),
       };
     },
+
+    importBackup: async (payload: {
+      workouts?: BootstrapPayload['workouts'];
+      routines?: BootstrapPayload['routines'];
+      bodyMetrics?: BootstrapPayload['bodyMetrics'];
+    }): Promise<BootstrapPayload> => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+
+      if (Array.isArray(payload.workouts) && payload.workouts.length > 0) {
+        const { data: existing } = await client
+          .from('workout_sessions')
+          .select('completed_at')
+          .eq('user_id', user.id);
+        const existingTs = new Set((existing || []).map((r) => Number(r.completed_at)));
+        const toInsert = payload.workouts
+          .filter((w) => w && !existingTs.has(w.completedAt))
+          .slice(0, 100)
+          .map((w) => ({
+            user_id: user.id,
+            title: String(w.title || 'Imported Workout').slice(0, 120),
+            split_type: String(w.splitType || 'custom').slice(0, 40),
+            started_at: Number(w.startedAt) || Number(w.completedAt) - 1800_000,
+            completed_at: Number(w.completedAt) || Date.now(),
+            duration_sec: Math.max(60, Math.min(86400, Number(w.durationSec) || 1800)),
+            total_volume: Math.max(0, Number(w.totalVolume) || 0),
+            total_sets: Math.max(0, Number(w.totalSets) || 0),
+            total_reps: Math.max(0, Number(w.totalReps) || 0),
+            perceived_exertion: Math.max(1, Math.min(10, Number(w.perceivedExertion) || 7)),
+            notes: String(w.notes || '').slice(0, 2000),
+            exercises: Array.isArray(w.exercises) ? w.exercises : [],
+            prs: Array.isArray(w.prs) ? w.prs : [],
+          }));
+        if (toInsert.length > 0) {
+          await client.from('workout_sessions').insert(toInsert);
+        }
+      }
+
+      if (Array.isArray(payload.routines) && payload.routines.length > 0) {
+        const { data: existingRt } = await client
+          .from('saved_routines')
+          .select('name')
+          .eq('user_id', user.id);
+        const existingNames = new Set((existingRt || []).map((r) => String(r.name).toLowerCase()));
+        const toInsert = payload.routines
+          .filter((r) => r && r.name && !existingNames.has(r.name.toLowerCase()))
+          .slice(0, 50)
+          .map((r) => ({
+            user_id: user.id,
+            name: r.name.trim().slice(0, 80),
+            description: (r.description || '').trim().slice(0, 240),
+            exercises: Array.isArray(r.exercises) ? r.exercises : [],
+            created_at: Number(r.createdAt) || Date.now(),
+          }));
+        if (toInsert.length > 0) {
+          await client.from('saved_routines').insert(toInsert);
+        }
+      }
+
+      if (Array.isArray(payload.bodyMetrics) && payload.bodyMetrics.length > 0) {
+        const rows = payload.bodyMetrics
+          .filter((m) => m && /^\d{4}-\d{2}-\d{2}$/.test(m.date) && m.weightLb >= 40 && m.weightLb <= 900)
+          .slice(0, 200)
+          .map((m) => ({
+            user_id: user.id,
+            recorded_date: m.date,
+            weight_lb: Math.round(m.weightLb * 10) / 10,
+            created_at: Date.now(),
+          }));
+        if (rows.length > 0) {
+          await client.from('body_metrics').upsert(rows, { onConflict: 'user_id,recorded_date' });
+        }
+      }
+
+      return fetchBootstrap(client);
+    },
   };
 }
 

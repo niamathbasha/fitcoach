@@ -819,10 +819,95 @@ router.post('/body-metrics', requireAuth, (req, res) => {
   res.status(201).json(getBootstrapData(req.user.id));
 });
 
-// ---------- EXPORT ----------
+// ---------- EXPORT & IMPORT ----------
 router.get('/export', requireAuth, (req, res) => {
   const data = getBootstrapData(req.user.id);
   res.json(data);
+});
+
+router.post('/import', requireAuth, (req, res) => {
+  const b = req.body || {};
+
+  if (Array.isArray(b.workouts)) {
+    const existing = new Set(
+      db
+        .prepare('SELECT completed_at FROM workout_sessions WHERE user_id = ?')
+        .all(req.user.id)
+        .map((r) => Number(r.completed_at))
+    );
+    const ins = db.prepare(`
+      INSERT INTO workout_sessions (
+        id, user_id, gym_profile_id, title, split_type, started_at, completed_at,
+        duration_sec, total_volume, total_sets, total_reps, perceived_exertion,
+        notes, exercises_json, prs_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const w of b.workouts.slice(0, 100)) {
+      if (!w || !w.completedAt || existing.has(Number(w.completedAt))) continue;
+      const completedAt = Number(w.completedAt);
+      const durationSec = Math.max(60, Math.min(86400, Number(w.durationSec) || 1800));
+      ins.run(
+        crypto.randomUUID(),
+        req.user.id,
+        null,
+        sanitizeText(w.title, 120) || 'Imported Workout',
+        sanitizeText(w.splitType, 40) || 'custom',
+        Number(w.startedAt) || completedAt - durationSec * 1000,
+        completedAt,
+        durationSec,
+        Math.max(0, Number(w.totalVolume) || 0),
+        Math.max(0, Number(w.totalSets) || 0),
+        Math.max(0, Number(w.totalReps) || 0),
+        Math.max(1, Math.min(10, Number(w.perceivedExertion) || 7)),
+        sanitizeText(w.notes, 2000),
+        JSON.stringify(Array.isArray(w.exercises) ? w.exercises.slice(0, 40) : []),
+        JSON.stringify(Array.isArray(w.prs) ? w.prs.slice(0, 40) : [])
+      );
+      existing.add(completedAt);
+    }
+  }
+
+  if (Array.isArray(b.routines)) {
+    const existingNames = new Set(
+      db
+        .prepare('SELECT name FROM saved_routines WHERE user_id = ?')
+        .all(req.user.id)
+        .map((r) => String(r.name).toLowerCase())
+    );
+    const insRt = db.prepare(
+      'INSERT INTO saved_routines (id, user_id, name, description, exercises_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    for (const r of b.routines.slice(0, 50)) {
+      const nm = sanitizeText(r?.name, 80);
+      if (!nm || existingNames.has(nm.toLowerCase())) continue;
+      insRt.run(
+        crypto.randomUUID(),
+        req.user.id,
+        nm,
+        sanitizeText(r?.description, 240),
+        JSON.stringify(sanitizeRoutineExercises(r?.exercises)),
+        Number(r?.createdAt) || Date.now()
+      );
+      existingNames.add(nm.toLowerCase());
+    }
+  }
+
+  if (Array.isArray(b.bodyMetrics)) {
+    const insBw = db.prepare(`
+      INSERT INTO body_metrics (id, user_id, recorded_date, weight_lb, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, recorded_date) DO UPDATE SET weight_lb = excluded.weight_lb
+    `);
+    for (const m of b.bodyMetrics.slice(0, 200)) {
+      const dt = sanitizeText(m?.date, 10);
+      const wt = Number(m?.weightLb);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt) || !Number.isFinite(wt) || wt < 40 || wt > 900) continue;
+      insBw.run(crypto.randomUUID(), req.user.id, dt, Math.round(wt * 10) / 10, Date.now());
+    }
+  }
+
+  res.json(getBootstrapData(req.user.id));
 });
 
 // ---------- PUBLISHED WORKOUTS (SHARED LIBRARY FOR ALL USERS) ----------

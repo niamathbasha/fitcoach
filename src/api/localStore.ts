@@ -1052,4 +1052,84 @@ export const localStore = {
     writeDb(db);
     return localStore.listUsers();
   },
+
+  importSharedWorkouts: (incoming: PublishedWorkout[]): number => {
+    const db = readDb();
+    let added = 0;
+    for (const w of incoming) {
+      if (!w || !w.title || !Array.isArray(w.exercises) || w.exercises.length === 0) continue;
+      const idx = db.publishedWorkouts.findIndex((x) => x.id === w.id || x.title === w.title);
+      if (idx >= 0) {
+        db.publishedWorkouts[idx] = { ...w, isPublished: true };
+      } else {
+        db.publishedWorkouts.unshift({ ...w, isPublished: true });
+      }
+      added++;
+    }
+    writeDb(db);
+    return added;
+  },
+
+  importBackup: async (payload: {
+    gyms?: GymProfile[];
+    workouts?: BootstrapPayload['workouts'];
+    routines?: BootstrapPayload['routines'];
+    publishedWorkouts?: PublishedWorkout[];
+    bodyMetrics?: BootstrapPayload['bodyMetrics'];
+  }): Promise<BootstrapPayload> => {
+    const db = readDb();
+    const acc = requireCurrentAccount(db);
+
+    if (Array.isArray(payload.workouts)) {
+      const existingIds = new Set(acc.workouts.map((w) => w.id));
+      for (const w of payload.workouts) {
+        if (w && w.id && !existingIds.has(w.id)) {
+          acc.workouts.push(w);
+          existingIds.add(w.id);
+        }
+      }
+      acc.workouts.sort((a, b) => b.completedAt - a.completedAt);
+    }
+
+    if (Array.isArray(payload.routines)) {
+      const existingIds = new Set(acc.routines.map((r) => r.id));
+      for (const r of payload.routines) {
+        if (r && r.id && !existingIds.has(r.id)) {
+          acc.routines.push(r);
+          existingIds.add(r.id);
+        }
+      }
+    }
+
+    if (Array.isArray(payload.gyms) && payload.gyms.length > 0) {
+      const existingNames = new Set(acc.gyms.map((g) => g.name.toLowerCase()));
+      for (const g of payload.gyms) {
+        if (g && g.name && !existingNames.has(g.name.toLowerCase())) {
+          acc.gyms.push({ ...g, id: g.id || uid(), isActive: false });
+          existingNames.add(g.name.toLowerCase());
+        }
+      }
+    }
+
+    if (Array.isArray(payload.bodyMetrics)) {
+      const byDate = new Map(acc.bodyMetrics.map((m) => [m.date, m]));
+      for (const m of payload.bodyMetrics) {
+        if (m && m.date && m.weightLb > 0) byDate.set(m.date, m);
+      }
+      acc.bodyMetrics = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    if (Array.isArray(payload.publishedWorkouts)) {
+      for (const pw of payload.publishedWorkouts) {
+        if (!pw || !pw.title || !Array.isArray(pw.exercises) || pw.exercises.length === 0) continue;
+        if (!pw.isPublished && acc.role !== 'admin') continue;
+        const idx = db.publishedWorkouts.findIndex((x) => x.id === pw.id || x.title === pw.title);
+        if (idx >= 0) db.publishedWorkouts[idx] = pw;
+        else db.publishedWorkouts.unshift(pw);
+      }
+    }
+
+    writeDb(db);
+    return toBootstrap(acc, db);
+  },
 };

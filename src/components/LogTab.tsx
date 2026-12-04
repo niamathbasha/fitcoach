@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Flame,
+  HeartPulse,
   Play,
   Scale,
   Sparkles,
@@ -30,6 +31,7 @@ import {
   UserProfile,
   WorkoutSession,
 } from '../types';
+import { MobileHealthSyncModal } from './MobileHealthSyncModal';
 
 interface LogTabProps {
   user: UserProfile;
@@ -62,6 +64,7 @@ export const LogTab: React.FC<LogTabProps> = ({
 }) => {
   const unit = user.settings.unit;
   const [selectedWorkout, setSelectedWorkout] = useState<WorkoutSession | null>(null);
+  const [healthSyncWorkout, setHealthSyncWorkout] = useState<WorkoutSession | null>(null);
   const [bwInput, setBwInput] = useState('');
 
   const strength = useMemo(
@@ -507,31 +510,53 @@ export const LogTab: React.FC<LogTabProps> = ({
               ))}
             </div>
 
-            <div className="row">
+            <div className="stack-sm">
               <button
-                className="btn btn-primary"
-                style={{ flex: 1 }}
+                type="button"
+                className="btn btn-secondary btn-block"
                 onClick={() => {
-                  onRepeatWorkout(selectedWorkout);
+                  const target = selectedWorkout;
                   setSelectedWorkout(null);
+                  setHealthSyncWorkout(target);
                 }}
               >
-                <Play size={15} /> Repeat Workout
+                <HeartPulse size={15} color="var(--accent)" /> Update to Mobile (Apple Health / TCX / Calendar)
               </button>
-              <button
-                className="btn btn-danger"
-                onClick={async () => {
-                  if (confirm('Delete this workout from history?')) {
-                    await onDeleteWorkout(selectedWorkout.id);
+              <div className="row">
+                <button
+                  className="btn btn-primary"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    onRepeatWorkout(selectedWorkout);
                     setSelectedWorkout(null);
-                  }
-                }}
-              >
-                <Trash2 size={15} />
-              </button>
+                  }}
+                >
+                  <Play size={15} /> Repeat Workout
+                </button>
+                <button
+                  className="btn btn-danger"
+                  onClick={async () => {
+                    if (confirm('Delete this workout from history?')) {
+                      await onDeleteWorkout(selectedWorkout.id);
+                      setSelectedWorkout(null);
+                    }
+                  }}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
             </div>
           </div>
         </div>
+      )}
+
+      {healthSyncWorkout && (
+        <MobileHealthSyncModal
+          workout={healthSyncWorkout}
+          bodyWeightLb={user.settings.bodyWeightLb}
+          unit={unit}
+          onClose={() => setHealthSyncWorkout(null)}
+        />
       )}
     </div>
   );
