@@ -7,6 +7,7 @@ import {
   LogOut,
   Moon,
   Plus,
+  ShieldCheck,
   Sun,
   Trash2,
   Wrench,
@@ -33,6 +34,7 @@ interface ProfileTabProps {
   onActivateGym: (id: string) => Promise<void>;
   onDeleteGym: (id: string) => Promise<void>;
   onExportData: () => Promise<void>;
+  onOpenAdmin?: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -50,6 +52,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onActivateGym,
   onDeleteGym,
   onExportData,
+  onOpenAdmin,
   onLogout,
 }) => {
   const [editingGym, setEditingGym] = useState<Partial<GymProfile> | null>(null);
@@ -110,17 +113,36 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       </div>
 
       {/* Account & Cloud Sync Banner */}
-      <div className="card row-between">
-        <div>
-          <strong style={{ fontSize: 16 }}>{user.name}</strong>
-          <div className="xs-muted">{user.email}</div>
-          <div className="row" style={{ marginTop: 6, gap: 6, fontSize: 12, color: 'var(--fresh)' }}>
-            <Cloud size={14} /> Cloud synced · {new Date(syncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      <div className="card stack-sm">
+        <div className="row-between">
+          <div>
+            <div className="row" style={{ gap: 7 }}>
+              <strong style={{ fontSize: 16 }}>{user.name}</strong>
+              {user.role === 'admin' && (
+                <span className="pill-tag pill-fatigued">
+                  <ShieldCheck size={11} /> Admin
+                </span>
+              )}
+            </div>
+            <div className="xs-muted">{user.email}</div>
+            <div className="row" style={{ marginTop: 6, gap: 6, fontSize: 12, color: 'var(--fresh)' }}>
+              <Cloud size={14} /> Synced ·{' '}
+              {new Date(syncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </div>
           </div>
+          <button className="btn btn-secondary btn-sm" onClick={onLogout}>
+            <LogOut size={14} /> Sign Out
+          </button>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={onLogout}>
-          <LogOut size={14} /> Sign Out
-        </button>
+        {user.role === 'admin' && onOpenAdmin && (
+          <button
+            type="button"
+            className="btn btn-primary btn-block btn-sm"
+            onClick={onOpenAdmin}
+          >
+            <ShieldCheck size={15} /> Open Admin Studio (Publish Shared Workouts &amp; Manage Users)
+          </button>
+        )}
       </div>
 
       {/* Gym Profiles */}

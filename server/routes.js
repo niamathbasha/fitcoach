@@ -7,6 +7,8 @@ import {
   deleteSession,
   getUserFromRequest,
   hashPassword,
+  isConfiguredAdminEmail,
+  requireAdmin,
   requireAuth,
   revokeOtherSessions,
   safeJsonParse,
@@ -108,12 +110,37 @@ function formatWorkout(row) {
   };
 }
 
+function formatPublishedWorkout(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    splitType: row.split_type || 'full_body',
+    difficulty: row.difficulty || 'intermediate',
+    durationMin: Number(row.duration_min) || 45,
+    exercises: safeJsonParse(row.exercises_json, []),
+    isPublished: Boolean(row.is_published),
+    createdBy: row.created_by || null,
+    createdByName: row.created_by_name || 'Coach',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function getPublishedWorkoutsForRole(isAdmin) {
+  const sql = isAdmin
+    ? 'SELECT * FROM published_workouts ORDER BY created_at DESC'
+    : 'SELECT * FROM published_workouts WHERE is_published = 1 ORDER BY created_at DESC';
+  return db.prepare(sql).all().map(formatPublishedWorkout);
+}
+
 function getBootstrapData(userId) {
   const userRow = db
-    .prepare('SELECT id, email, name, settings_json, created_at FROM users WHERE id = ?')
+    .prepare('SELECT id, email, name, role, settings_json, created_at FROM users WHERE id = ?')
     .get(userId);
 
   if (!userRow) return null;
+  const role = userRow.role === 'admin' ? 'admin' : 'user';
 
   const gyms = db
     .prepare('SELECT * FROM gym_profiles WHERE user_id = ? ORDER BY created_at ASC')
@@ -135,6 +162,8 @@ function getBootstrapData(userId) {
       exercises: safeJsonParse(r.exercises_json, []),
       createdAt: r.created_at,
     }));
+
+  const publishedWorkouts = getPublishedWorkoutsForRole(role === 'admin');
 
   const muscleOverridesRows = db
     .prepare('SELECT muscle_id, recovery_pct, updated_at FROM muscle_overrides WHERE user_id = ?')
@@ -184,12 +213,14 @@ function getBootstrapData(userId) {
       id: userRow.id,
       email: userRow.email,
       name: userRow.name,
+      role,
       settings: { ...defaultSettings, ...safeJsonParse(userRow.settings_json, {}) },
       createdAt: userRow.created_at,
     },
     gyms,
     workouts,
     routines,
+    publishedWorkouts,
     muscleOverrides,
     exercisePreferences,
     bodyMetrics,
@@ -256,9 +287,10 @@ router.post('/auth/register', authRateLimit, (req, res) => {
     weeklyGoal: 4,
   };
 
+  const role = isConfiguredAdminEmail(email) ? 'admin' : 'user';
   db.prepare(
-    'INSERT INTO users (id, email, password_hash, name, settings_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(userId, email, hashPassword(password), name, JSON.stringify(initialSettings), now);
+    'INSERT INTO users (id, email, password_hash, name, role, settings_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(userId, email, hashPassword(password), name, role, JSON.stringify(initialSettings), now);
 
   createDefaultGymsForUser(userId);
 
@@ -283,6 +315,11 @@ router.post('/auth/login', authRateLimit, (req, res) => {
   }
   if (!verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ error: 'Invalid email or password.' });
+  }
+
+  // Promote configured ADMIN_EMAILS automatically on login
+  if (isConfiguredAdminEmail(email) && row.role !== 'admin') {
+    db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(row.id);
   }
 
   const session = createSession(row.id);
@@ -352,7 +389,7 @@ router.get('/bootstrap', requireAuth, (req, res) => {
 });
 
 router.put('/profile', requireAuth, (req, res) => {
-  const current = db.prepare('SELECT name, settings_json FROM users WHERE id = ?').get(req.user.id);
+  const current = db.prepare('SELECT name, role, settings_json FROM users WHERE id = ?').get(req.user.id);
   const mergedSettings = {
     ...safeJsonParse(current.settings_json, {}),
     ...sanitizeSettingsPatch(req.body?.settings),
@@ -371,6 +408,7 @@ router.put('/profile', requireAuth, (req, res) => {
       id: req.user.id,
       email: req.user.email,
       name: nextName,
+      role: current.role === 'admin' ? 'admin' : 'user',
       settings: mergedSettings,
       createdAt: req.user.createdAt,
     },
@@ -785,4 +823,194 @@ router.post('/body-metrics', requireAuth, (req, res) => {
 router.get('/export', requireAuth, (req, res) => {
   const data = getBootstrapData(req.user.id);
   res.json(data);
+});
+
+// ---------- PUBLISHED WORKOUTS (SHARED LIBRARY FOR ALL USERS) ----------
+router.get('/published-workouts', requireAuth, (req, res) => {
+  res.json({
+    publishedWorkouts: getPublishedWorkoutsForRole(req.user.role === 'admin'),
+    syncedAt: Date.now(),
+  });
+});
+
+function sanitizeRoutineExercises(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 30)
+    .filter((item) => item && typeof item.exerciseId === 'string' && item.exerciseId.trim())
+    .map((item) => ({
+      exerciseId: sanitizeText(item.exerciseId, 80),
+      sets: Math.max(1, Math.min(12, Math.round(Number(item.sets) || 3))),
+      reps: Math.max(1, Math.min(200, Math.round(Number(item.reps) || 10))),
+      supersetGroup: item.supersetGroup ? sanitizeText(item.supersetGroup, 4) : null,
+    }));
+}
+
+// ---------- ADMIN PORTAL ROUTES (STRICTLY ADMIN-ONLY) ----------
+router.post('/admin/workouts', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const title = sanitizeText(b.title, 100);
+  if (!title) {
+    return res.status(400).json({ error: 'Workout title is required.' });
+  }
+  const exercises = sanitizeRoutineExercises(b.exercises);
+  if (exercises.length === 0) {
+    return res.status(400).json({ error: 'Add at least one exercise to publish a workout.' });
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const splitType = VALID_SPLITS.has(b.splitType) ? b.splitType : 'full_body';
+  const difficulty = VALID_LEVELS.has(b.difficulty) ? b.difficulty : 'intermediate';
+  const durationMin = Math.max(10, Math.min(240, Math.round(Number(b.durationMin) || 45)));
+  const isPublished = b.isPublished === false ? 0 : 1;
+
+  db.prepare(`
+    INSERT INTO published_workouts (
+      id, title, description, split_type, difficulty, duration_min,
+      exercises_json, is_published, created_by, created_by_name, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    title,
+    sanitizeText(b.description, 300),
+    splitType,
+    difficulty,
+    durationMin,
+    JSON.stringify(exercises),
+    isPublished,
+    req.user.id,
+    sanitizeText(req.user.name, 80) || 'Coach',
+    now,
+    now
+  );
+
+  res.status(201).json({
+    publishedWorkouts: getPublishedWorkoutsForRole(true),
+    syncedAt: now,
+  });
+});
+
+router.put('/admin/workouts/:id', requireAdmin, (req, res) => {
+  const existing = db.prepare('SELECT * FROM published_workouts WHERE id = ?').get(req.params.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Published workout not found.' });
+  }
+
+  const b = req.body || {};
+  const now = Date.now();
+  const nextTitle = b.title !== undefined ? sanitizeText(b.title, 100) || existing.title : existing.title;
+  const nextDesc =
+    b.description !== undefined ? sanitizeText(b.description, 300) : existing.description;
+  const nextSplit =
+    b.splitType !== undefined && VALID_SPLITS.has(b.splitType) ? b.splitType : existing.split_type;
+  const nextDiff =
+    b.difficulty !== undefined && VALID_LEVELS.has(b.difficulty)
+      ? b.difficulty
+      : existing.difficulty;
+  const nextDur =
+    b.durationMin !== undefined
+      ? Math.max(10, Math.min(240, Math.round(Number(b.durationMin) || 45)))
+      : existing.duration_min;
+  const nextExercises =
+    b.exercises !== undefined
+      ? JSON.stringify(sanitizeRoutineExercises(b.exercises))
+      : existing.exercises_json;
+  const nextPublished =
+    b.isPublished !== undefined ? (b.isPublished ? 1 : 0) : existing.is_published;
+
+  db.prepare(`
+    UPDATE published_workouts
+    SET title = ?, description = ?, split_type = ?, difficulty = ?, duration_min = ?,
+        exercises_json = ?, is_published = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    nextTitle,
+    nextDesc,
+    nextSplit,
+    nextDiff,
+    nextDur,
+    nextExercises,
+    nextPublished,
+    now,
+    req.params.id
+  );
+
+  res.json({
+    publishedWorkouts: getPublishedWorkoutsForRole(true),
+    syncedAt: now,
+  });
+});
+
+router.delete('/admin/workouts/:id', requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM published_workouts WHERE id = ?').run(req.params.id);
+  res.json({
+    publishedWorkouts: getPublishedWorkoutsForRole(true),
+    syncedAt: Date.now(),
+  });
+});
+
+router.get('/admin/users', requireAdmin, (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.email, u.name, u.role, u.created_at, COUNT(w.id) AS workout_count
+       FROM users u
+       LEFT JOIN workout_sessions w ON w.user_id = u.id
+       GROUP BY u.id
+       ORDER BY u.created_at DESC`
+    )
+    .all();
+
+  res.json({
+    users: rows.map((r) => ({
+      id: r.id,
+      email: r.email,
+      name: r.name,
+      role: r.role === 'admin' ? 'admin' : 'user',
+      workoutCount: Number(r.workout_count) || 0,
+      createdAt: r.created_at,
+    })),
+    syncedAt: Date.now(),
+  });
+});
+
+router.put('/admin/users/:id/role', requireAdmin, (req, res) => {
+  const nextRole = req.body?.role === 'admin' ? 'admin' : req.body?.role === 'user' ? 'user' : null;
+  if (!nextRole) {
+    return res.status(400).json({ error: 'Role must be "user" or "admin".' });
+  }
+  const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id);
+  if (!target) {
+    return res.status(404).json({ error: 'User not found.' });
+  }
+  if (target.role === 'admin' && nextRole === 'user') {
+    const adminCount = db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'").get();
+    if (adminCount && adminCount.c <= 1) {
+      return res.status(400).json({ error: 'Cannot demote the last remaining admin.' });
+    }
+  }
+
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(nextRole, target.id);
+
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.email, u.name, u.role, u.created_at, COUNT(w.id) AS workout_count
+       FROM users u
+       LEFT JOIN workout_sessions w ON w.user_id = u.id
+       GROUP BY u.id
+       ORDER BY u.created_at DESC`
+    )
+    .all();
+
+  res.json({
+    users: rows.map((r) => ({
+      id: r.id,
+      email: r.email,
+      name: r.name,
+      role: r.role === 'admin' ? 'admin' : 'user',
+      workoutCount: Number(r.workout_count) || 0,
+      createdAt: r.created_at,
+    })),
+    syncedAt: Date.now(),
+  });
 });

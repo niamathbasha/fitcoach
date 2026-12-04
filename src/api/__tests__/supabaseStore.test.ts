@@ -16,6 +16,7 @@ function createMockSupabase(options: { requireEmailConfirm?: boolean } = {}) {
     gym_profiles: [],
     workout_sessions: [],
     saved_routines: [],
+    published_workouts: [],
     muscle_overrides: [],
     exercise_preferences: [],
     body_metrics: [],
@@ -260,5 +261,46 @@ describe('Supabase Cloud Store', () => {
     await expect(
       store.register('Alex', 'alex@example.com', 'password123')
     ).rejects.toThrow(/check your email/i);
+  });
+
+  it('enforces admin role for publishing shared workouts in Supabase store', async () => {
+    const { client, tables } = createMockSupabase();
+    const store = createSupabaseStore(() => client);
+
+    await store.register('Athlete', 'athlete@fitcoach.app', 'StrongPass1!');
+
+    // Regular user cannot publish workouts or list users
+    await expect(
+      store.createPublishedWorkout({
+        title: 'Unauthorized Plan',
+        description: '',
+        splitType: 'push',
+        difficulty: 'intermediate',
+        durationMin: 45,
+        exercises: [{ exerciseId: 'barbell_bench_press', sets: 3, reps: 8 }],
+      })
+    ).rejects.toThrow(/Admin access required/i);
+
+    await expect(store.listUsers()).rejects.toThrow(/Admin access required/i);
+
+    // Promote user in DB -> now admin can publish workouts
+    tables.profiles[0].role = 'admin';
+
+    const res = await store.createPublishedWorkout({
+      title: 'Admin Full Body',
+      description: 'Published for everyone',
+      splitType: 'full_body',
+      difficulty: 'beginner',
+      durationMin: 40,
+      exercises: [{ exerciseId: 'goblet_squat', sets: 3, reps: 12 }],
+      isPublished: true,
+    });
+
+    expect(res.publishedWorkouts).toHaveLength(1);
+    expect(res.publishedWorkouts[0].title).toBe('Admin Full Body');
+
+    const usersRes = await store.listUsers();
+    expect(usersRes.users).toHaveLength(1);
+    expect(usersRes.users[0].role).toBe('admin');
   });
 });

@@ -47,6 +47,7 @@ import {
   MuscleId,
   MuscleRecoveryState,
   PersonalRecordEvent,
+  PublishedWorkout,
   SavedRoutineExercise,
   SplitType,
 } from '../types';
@@ -58,6 +59,7 @@ interface WorkoutTabProps {
   workout: ActiveWorkout;
   activeGym: GymProfile;
   gyms: GymProfile[];
+  publishedWorkouts: PublishedWorkout[];
   recovery: Record<MuscleId, MuscleRecoveryState>;
   statsMap: Record<string, ExerciseStats>;
   preferences: Record<string, ExercisePreference>;
@@ -75,6 +77,7 @@ interface WorkoutTabProps {
     prs: PersonalRecordEvent[];
   }) => Promise<void>;
   onSaveRoutine: (name: string, description: string, exercises: SavedRoutineExercise[]) => Promise<void>;
+  onLoadPublishedWorkout: (w: PublishedWorkout) => void;
   onSetPreference: (exerciseId: string, pref: ExercisePreference) => Promise<void>;
 }
 
@@ -122,6 +125,7 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
   workout,
   activeGym,
   gyms,
+  publishedWorkouts,
   recovery,
   statsMap,
   preferences,
@@ -134,6 +138,7 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
   onUpdateGymQuick,
   onFinishWorkout,
   onSaveRoutine,
+  onLoadPublishedWorkout,
   onSetPreference,
 }) => {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
@@ -144,12 +149,18 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
 
   // Modals & sheets
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [showCoachModal, setShowCoachModal] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
   const [detailEx, setDetailEx] = useState<ExerciseDefinition | null>(null);
   const [plateModal, setPlateModal] = useState<{ weight: number; barWeight: number } | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showRoutineModal, setShowRoutineModal] = useState(false);
+
+  const liveCoachWorkouts = useMemo(
+    () => publishedWorkouts.filter((w) => w.isPublished),
+    [publishedWorkouts]
+  );
 
   // Add exercise search state
   const [addQuery, setAddQuery] = useState('');
@@ -493,6 +504,17 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
             ))}
           </select>
         </label>
+
+        {liveCoachWorkouts.length > 0 && (
+          <button
+            className="config-pill"
+            onClick={() => setShowCoachModal(true)}
+            id="btn-coach-plans"
+          >
+            <Sparkles size={13} color="var(--accent)" />
+            Coach Plans ({liveCoachWorkouts.length})
+          </button>
+        )}
 
         <button className="config-pill" onClick={() => setShowConfigModal(true)}>
           <SlidersHorizontal size={13} color="var(--accent)" />
@@ -1328,6 +1350,63 @@ export const WorkoutTab: React.FC<WorkoutTabProps> = ({
                 Save Routine ({workout.exercises.length} exercises)
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== COACH PLANS MODAL ==================== */}
+      {showCoachModal && (
+        <div className="modal-backdrop" onClick={() => setShowCoachModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 className="modal-title">Coach Workouts</h3>
+                <div className="xs-muted">
+                  Curated workouts published by admins — weights auto-scale to your 1RM
+                </div>
+              </div>
+              <button className="icon-btn" onClick={() => setShowCoachModal(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="stack-sm">
+              {liveCoachWorkouts.map((pw) => (
+                <div key={pw.id} className="card card-compact stack-sm">
+                  <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong style={{ fontSize: 14.5 }}>{pw.title}</strong>
+                      {pw.description && (
+                        <div className="xs-muted" style={{ marginTop: 2 }}>
+                          {pw.description}
+                        </div>
+                      )}
+                      <div className="xs-muted" style={{ marginTop: 3, textTransform: 'capitalize' }}>
+                        {pw.splitType.replace('_', ' ')} · {pw.difficulty} · ~{pw.durationMin}m ·
+                        by {pw.createdByName}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        onLoadPublishedWorkout(pw);
+                        setShowCoachModal(false);
+                      }}
+                    >
+                      Load
+                    </button>
+                  </div>
+                  <div className="row-wrap" style={{ gap: 5 }}>
+                    {pw.exercises.slice(0, 5).map((ex, idx) => (
+                      <span key={`${ex.exerciseId}-${idx}`} className="pill-tag pill-neutral">
+                        {EXERCISE_MAP[ex.exerciseId]?.name || ex.exerciseId} ({ex.sets}×{ex.reps})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

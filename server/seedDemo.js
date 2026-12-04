@@ -95,14 +95,73 @@ function epley1RM(weight, reps) {
   return Math.round(weight * (1 + reps / 30) * 10) / 10;
 }
 
+export function ensureSeedPublishedWorkouts(authorId, authorName = 'Coach Alex') {
+  const existing = db.prepare('SELECT COUNT(*) as c FROM published_workouts').get();
+  if (existing && existing.c > 0) return;
+
+  const now = Date.now();
+  const stmt = db.prepare(`
+    INSERT INTO published_workouts (
+      id, title, description, split_type, difficulty, duration_min,
+      exercises_json, is_published, created_by, created_by_name, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    crypto.randomUUID(),
+    'Coach Hypertrophy Push',
+    'High-volume chest, shoulder & tricep builder with an arm-finisher superset.',
+    'push',
+    'intermediate',
+    45,
+    JSON.stringify([
+      { exerciseId: 'barbell_bench_press', sets: 4, reps: 8 },
+      { exerciseId: 'incline_dumbbell_press', sets: 3, reps: 10 },
+      { exerciseId: 'seated_dumbbell_shoulder_press', sets: 3, reps: 10 },
+      { exerciseId: 'dumbbell_lateral_raise', sets: 3, reps: 14, supersetGroup: 'A' },
+      { exerciseId: 'cable_tricep_pushdown', sets: 3, reps: 12, supersetGroup: 'A' },
+    ]),
+    1,
+    authorId || null,
+    authorName,
+    now - 86400000 * 3,
+    now - 86400000 * 3
+  );
+
+  stmt.run(
+    crypto.randomUUID(),
+    'Athletic Lower Body Power',
+    'Balanced quad, hamstring & glute strength session with unilateral stability work.',
+    'legs',
+    'intermediate',
+    50,
+    JSON.stringify([
+      { exerciseId: 'barbell_back_squat', sets: 4, reps: 6 },
+      { exerciseId: 'romanian_deadlift', sets: 3, reps: 10 },
+      { exerciseId: 'bulgarian_split_squat', sets: 3, reps: 10 },
+      { exerciseId: 'lying_leg_curl', sets: 3, reps: 12, supersetGroup: 'A' },
+      { exerciseId: 'standing_calf_raise', sets: 3, reps: 15, supersetGroup: 'A' },
+    ]),
+    1,
+    authorId || null,
+    authorName,
+    now - 86400000 * 2,
+    now - 86400000 * 2
+  );
+}
+
 export function ensureDemoAccount() {
   const email = 'demo@fitcoach.app';
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = db.prepare('SELECT id, role FROM users WHERE email = ?').get(email);
   if (existing) {
+    if (existing.role !== 'admin') {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(existing.id);
+    }
     const cnt = db
       .prepare('SELECT COUNT(*) as c FROM workout_sessions WHERE user_id = ?')
       .get(existing.id);
     if (cnt && cnt.c > 0) {
+      ensureSeedPublishedWorkouts(existing.id, 'Alex Rivera');
       return existing.id;
     }
     // Partial seed cleanup
@@ -121,8 +180,10 @@ export function ensureDemoAccount() {
   };
 
   db.prepare(
-    'INSERT INTO users (id, email, password_hash, name, settings_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    "INSERT INTO users (id, email, password_hash, name, role, settings_json, created_at) VALUES (?, ?, ?, ?, 'admin', ?, ?)"
   ).run(userId, email, hashPassword('fitcoach123'), 'Alex Rivera', JSON.stringify(settings), now - 86400000 * 25);
+
+  ensureSeedPublishedWorkouts(userId, 'Alex Rivera');
 
   const { commercialId } = createDefaultGymsForUser(userId);
 

@@ -1,12 +1,17 @@
 import { EQUIPMENT_LIST, GYM_PRESETS } from '../data/equipment';
 import {
   ActiveWorkout,
+  AdminUserSummary,
   BootstrapPayload,
   EquipmentId,
   ExercisePreference,
+  ExperienceLevel,
   GymProfile,
   PersonalRecordEvent,
+  PublishedWorkout,
   SavedRoutineExercise,
+  SplitType,
+  UserRole,
   UserSettings,
 } from '../types';
 
@@ -17,6 +22,7 @@ interface StoredAccount {
   email: string;
   passwordHash: string; // Salted PBKDF2 hash — never stored in plaintext
   name: string;
+  role: UserRole;
   settings: UserSettings;
   createdAt: number;
   gyms: GymProfile[];
@@ -96,10 +102,57 @@ export function validateStrongPassword(password: string): string | null {
 interface LocalDatabase {
   currentUserId: string | null;
   accounts: Record<string, StoredAccount>;
+  publishedWorkouts: PublishedWorkout[];
 }
 
 function uid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+
+function defaultPublishedWorkouts(): PublishedWorkout[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'coach-push-1',
+      title: 'Coach Hypertrophy Push',
+      description: 'High-volume chest, shoulder & tricep builder with an arm-finisher superset.',
+      splitType: 'push',
+      difficulty: 'intermediate',
+      durationMin: 45,
+      exercises: [
+        { exerciseId: 'barbell_bench_press', sets: 4, reps: 8 },
+        { exerciseId: 'incline_dumbbell_press', sets: 3, reps: 10 },
+        { exerciseId: 'seated_dumbbell_shoulder_press', sets: 3, reps: 10 },
+        { exerciseId: 'dumbbell_lateral_raise', sets: 3, reps: 14, supersetGroup: 'A' },
+        { exerciseId: 'cable_tricep_pushdown', sets: 3, reps: 12, supersetGroup: 'A' },
+      ],
+      isPublished: true,
+      createdBy: 'demo-user',
+      createdByName: 'Alex Rivera',
+      createdAt: now - 86400000 * 3,
+      updatedAt: now - 86400000 * 3,
+    },
+    {
+      id: 'coach-legs-1',
+      title: 'Athletic Lower Body Power',
+      description: 'Balanced quad, hamstring & glute strength session with unilateral stability work.',
+      splitType: 'legs',
+      difficulty: 'intermediate',
+      durationMin: 50,
+      exercises: [
+        { exerciseId: 'barbell_back_squat', sets: 4, reps: 6 },
+        { exerciseId: 'romanian_deadlift', sets: 3, reps: 10 },
+        { exerciseId: 'bulgarian_split_squat', sets: 3, reps: 10 },
+        { exerciseId: 'lying_leg_curl', sets: 3, reps: 12, supersetGroup: 'A' },
+        { exerciseId: 'standing_calf_raise', sets: 3, reps: 15, supersetGroup: 'A' },
+      ],
+      isPublished: true,
+      createdBy: 'demo-user',
+      createdByName: 'Alex Rivera',
+      createdAt: now - 86400000 * 2,
+      updatedAt: now - 86400000 * 2,
+    },
+  ];
 }
 
 function readDb(): LocalDatabase {
@@ -108,13 +161,16 @@ function readDb(): LocalDatabase {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.accounts) {
+        if (!Array.isArray(parsed.publishedWorkouts)) {
+          parsed.publishedWorkouts = defaultPublishedWorkouts();
+        }
         return parsed as LocalDatabase;
       }
     }
   } catch {
     // ignore storage parse error
   }
-  return { currentUserId: null, accounts: {} };
+  return { currentUserId: null, accounts: {}, publishedWorkouts: defaultPublishedWorkouts() };
 }
 
 function writeDb(db: LocalDatabase) {
@@ -517,6 +573,7 @@ function createDemoAccount(): StoredAccount {
     email: 'demo@fitcoach.app',
     passwordHash: 'demo-sandbox-only',
     name: 'Alex Rivera',
+    role: 'admin',
     settings: { ...defaultSettings(), bodyWeightLb: 176 },
     createdAt: now - 25 * DAY,
     gyms,
@@ -557,18 +614,27 @@ function createDemoAccount(): StoredAccount {
   };
 }
 
-function toBootstrap(acc: StoredAccount): BootstrapPayload {
+function visiblePublished(db: LocalDatabase, role: UserRole): PublishedWorkout[] {
+  const all = db.publishedWorkouts || [];
+  return role === 'admin' ? all : all.filter((w) => w.isPublished);
+}
+
+function toBootstrap(acc: StoredAccount, db?: LocalDatabase): BootstrapPayload {
+  const effectiveDb = db || readDb();
+  const role: UserRole = acc.role === 'admin' ? 'admin' : 'user';
   return {
     user: {
       id: acc.id,
       email: acc.email,
       name: acc.name,
+      role,
       settings: acc.settings,
       createdAt: acc.createdAt,
     },
     gyms: acc.gyms,
     workouts: acc.workouts,
     routines: acc.routines,
+    publishedWorkouts: visiblePublished(effectiveDb, role),
     muscleOverrides: acc.muscleOverrides,
     exercisePreferences: acc.exercisePreferences,
     bodyMetrics: acc.bodyMetrics,
@@ -584,21 +650,31 @@ function requireCurrentAccount(db: LocalDatabase): StoredAccount {
   return db.accounts[db.currentUserId];
 }
 
+function requireAdminAccount(db: LocalDatabase): StoredAccount {
+  const acc = requireCurrentAccount(db);
+  if (acc.role !== 'admin') {
+    throw new Error('Admin access required.');
+  }
+  return acc;
+}
+
 export const localStore = {
   getMe: async (): Promise<BootstrapPayload> => {
     const db = readDb();
     const acc = requireCurrentAccount(db);
-    return toBootstrap(acc);
+    return toBootstrap(acc, db);
   },
 
   loginDemo: async (): Promise<BootstrapPayload> => {
     const db = readDb();
     if (!db.accounts['demo-user']) {
       db.accounts['demo-user'] = createDemoAccount();
+    } else if (db.accounts['demo-user'].role !== 'admin') {
+      db.accounts['demo-user'].role = 'admin';
     }
     db.currentUserId = 'demo-user';
     writeDb(db);
-    return toBootstrap(db.accounts['demo-user']);
+    return toBootstrap(db.accounts['demo-user'], db);
   },
 
   register: async (name: string, email: string, password: string): Promise<BootstrapPayload> => {
@@ -623,6 +699,7 @@ export const localStore = {
       email: cleanEmail,
       passwordHash,
       name: name.trim().slice(0, 80) || 'Athlete',
+      role: 'user',
       settings: defaultSettings(),
       createdAt: Date.now(),
       gyms,
@@ -636,7 +713,7 @@ export const localStore = {
     db.accounts[acc.id] = acc;
     db.currentUserId = acc.id;
     writeDb(db);
-    return toBootstrap(acc);
+    return toBootstrap(acc, db);
   },
 
   login: async (email: string, password: string): Promise<BootstrapPayload> => {
@@ -648,7 +725,7 @@ export const localStore = {
     }
     db.currentUserId = acc.id;
     writeDb(db);
-    return toBootstrap(acc);
+    return toBootstrap(acc, db);
   },
 
   logout: async (): Promise<{ ok: boolean }> => {
@@ -669,6 +746,7 @@ export const localStore = {
         id: acc.id,
         email: acc.email,
         name: acc.name,
+        role: (acc.role === 'admin' ? 'admin' : 'user') as UserRole,
         settings: acc.settings,
         createdAt: acc.createdAt,
       },
@@ -873,6 +951,93 @@ export const localStore = {
   exportData: async () => {
     const db = readDb();
     const acc = requireCurrentAccount(db);
-    return toBootstrap(acc);
+    return toBootstrap(acc, db);
+  },
+
+  createPublishedWorkout: async (payload: {
+    title: string;
+    description: string;
+    splitType: SplitType;
+    difficulty: ExperienceLevel;
+    durationMin: number;
+    exercises: SavedRoutineExercise[];
+    isPublished?: boolean;
+  }) => {
+    const db = readDb();
+    const admin = requireAdminAccount(db);
+    const title = payload.title.trim().slice(0, 100);
+    if (!title) throw new Error('Workout title is required.');
+    if (!payload.exercises || payload.exercises.length === 0) {
+      throw new Error('Add at least one exercise to publish a workout.');
+    }
+    const now = Date.now();
+    db.publishedWorkouts.unshift({
+      id: uid(),
+      title,
+      description: (payload.description || '').trim().slice(0, 300),
+      splitType: payload.splitType || 'full_body',
+      difficulty: payload.difficulty || 'intermediate',
+      durationMin: Math.max(10, Math.min(240, payload.durationMin || 45)),
+      exercises: payload.exercises,
+      isPublished: payload.isPublished !== false,
+      createdBy: admin.id,
+      createdByName: admin.name,
+      createdAt: now,
+      updatedAt: now,
+    });
+    writeDb(db);
+    return { publishedWorkouts: db.publishedWorkouts, syncedAt: now };
+  },
+
+  updatePublishedWorkout: async (id: string, patch: Partial<PublishedWorkout>) => {
+    const db = readDb();
+    requireAdminAccount(db);
+    const now = Date.now();
+    db.publishedWorkouts = db.publishedWorkouts.map((w) =>
+      w.id === id ? { ...w, ...patch, updatedAt: now } : w
+    );
+    writeDb(db);
+    return { publishedWorkouts: db.publishedWorkouts, syncedAt: now };
+  },
+
+  deletePublishedWorkout: async (id: string) => {
+    const db = readDb();
+    requireAdminAccount(db);
+    db.publishedWorkouts = db.publishedWorkouts.filter((w) => w.id !== id);
+    writeDb(db);
+    return { publishedWorkouts: db.publishedWorkouts, syncedAt: Date.now() };
+  },
+
+  listUsers: async (): Promise<{ users: AdminUserSummary[]; syncedAt: number }> => {
+    const db = readDb();
+    requireAdminAccount(db);
+    const users: AdminUserSummary[] = Object.values(db.accounts)
+      .map((a) => ({
+        id: a.id,
+        email: a.email,
+        name: a.name,
+        role: (a.role === 'admin' ? 'admin' : 'user') as UserRole,
+        workoutCount: a.workouts.length,
+        createdAt: a.createdAt,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return { users, syncedAt: Date.now() };
+  },
+
+  setUserRole: async (
+    userId: string,
+    role: UserRole
+  ): Promise<{ users: AdminUserSummary[]; syncedAt: number }> => {
+    const db = readDb();
+    requireAdminAccount(db);
+    const target = db.accounts[userId];
+    if (!target) throw new Error('User not found.');
+    if (target.role === 'admin' && role === 'user') {
+      const admins = Object.values(db.accounts).filter((a) => a.role === 'admin');
+      if (admins.length <= 1) throw new Error('Cannot demote the last remaining admin.');
+    }
+    target.role = role;
+    writeDb(db);
+    return localStore.listUsers();
   },
 };

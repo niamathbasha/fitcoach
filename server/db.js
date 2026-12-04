@@ -21,6 +21,7 @@ db.exec(`
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
     settings_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL
   );
@@ -97,6 +98,24 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS published_workouts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    split_type TEXT NOT NULL DEFAULT 'full_body',
+    difficulty TEXT NOT NULL DEFAULT 'intermediate',
+    duration_min INTEGER NOT NULL DEFAULT 45,
+    exercises_json TEXT NOT NULL DEFAULT '[]',
+    is_published INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_by_name TEXT NOT NULL DEFAULT 'Coach',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_published_workouts_live
+    ON published_workouts(is_published, created_at DESC);
+
   CREATE TABLE IF NOT EXISTS muscle_overrides (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     muscle_id TEXT NOT NULL,
@@ -130,6 +149,12 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 `);
+
+// Safe migration for existing databases created before `role` column was added
+const userCols = db.prepare('PRAGMA table_info(users)').all();
+if (!userCols.some((c) => c.name === 'role')) {
+  db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';");
+}
 
 export function getDbPath() {
   return DB_PATH;

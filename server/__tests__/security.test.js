@@ -142,4 +142,103 @@ describe('Security Hardening (Headers, CSRF, Validation, Rate Limiting & Passwor
     }
     expect(lastStatus).toBe(429);
   });
+
+  it('prevents privilege escalation and enforces admin-only publishing while sharing published workouts with all users', async () => {
+    // 1. Regular user attempts to pass role: 'admin' on signup -> must be ignored
+    const reg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.1.1' },
+      body: JSON.stringify({
+        name: 'Sneaky User',
+        email: 'sneaky@test.com',
+        password: 'SneakyPass1!',
+        role: 'admin',
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const userCookie = reg.headers.get('set-cookie')?.split(';')[0];
+    const userData = await reg.json();
+    expect(userData.user.role).toBe('user');
+
+    // Regular user blocked from admin workout creation & admin user listing
+    const blockedCreate = await fetch(`${baseUrl}/api/admin/workouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        title: 'Hacked Plan',
+        splitType: 'push',
+        difficulty: 'intermediate',
+        durationMin: 45,
+        exercises: [{ exerciseId: 'push_up', sets: 3, reps: 12 }],
+      }),
+    });
+    expect(blockedCreate.status).toBe(403);
+
+    const blockedUsers = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Cookie: userCookie },
+    });
+    expect(blockedUsers.status).toBe(403);
+
+    // 2. Admin (demo account) creates 1 published workout and 1 draft workout
+    const adminLogin = await fetch(`${baseUrl}/api/auth/demo`, { method: 'POST' });
+    const adminCookie = adminLogin.headers.get('set-cookie')?.split(';')[0];
+    const adminData = await adminLogin.json();
+    expect(adminData.user.role).toBe('admin');
+
+    const pubRes = await fetch(`${baseUrl}/api/admin/workouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        title: 'Admin Shared Upper Body',
+        description: 'Available to everyone',
+        splitType: 'upper',
+        difficulty: 'intermediate',
+        durationMin: 45,
+        exercises: [{ exerciseId: 'barbell_bench_press', sets: 4, reps: 8 }],
+        isPublished: true,
+      }),
+    });
+    expect(pubRes.status).toBe(201);
+
+    const draftRes = await fetch(`${baseUrl}/api/admin/workouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        title: 'Admin Internal Draft',
+        description: 'Hidden from regular users',
+        splitType: 'legs',
+        difficulty: 'advanced',
+        durationMin: 60,
+        exercises: [{ exerciseId: 'barbell_back_squat', sets: 4, reps: 6 }],
+        isPublished: false,
+      }),
+    });
+    expect(draftRes.status).toBe(201);
+
+    // 3. Regular user fetches published workouts -> sees published one, NOT draft
+    const visibleRes = await fetch(`${baseUrl}/api/published-workouts`, {
+      headers: { Cookie: userCookie },
+    }).then((r) => r.json());
+    expect(visibleRes.publishedWorkouts.some((w) => w.title === 'Admin Shared Upper Body')).toBe(true);
+    expect(visibleRes.publishedWorkouts.some((w) => w.title === 'Admin Internal Draft')).toBe(false);
+
+    // 4. Admin can list users and promote the regular user
+    const usersList = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Cookie: adminCookie },
+    }).then((r) => r.json());
+    expect(usersList.users.some((u) => u.email === 'sneaky@test.com')).toBe(true);
+
+    const promo = await fetch(`${baseUrl}/api/admin/users/${userData.user.id}/role`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    expect(promo.status).toBe(200);
+
+    // Promoted user can now access admin endpoints
+    const nowAllowed = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Cookie: userCookie },
+    });
+    expect(nowAllowed.status).toBe(200);
+  });
 });

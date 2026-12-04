@@ -8,10 +8,12 @@ import {
   Flame,
   Play,
   Scale,
+  Sparkles,
   Trash2,
   TrendingUp,
   X,
 } from 'lucide-react';
+import { EXERCISE_MAP } from '../data/exercises';
 import { MUSCLE_MAP } from '../data/muscles';
 import {
   computeMuscleVolumeBreakdown,
@@ -21,15 +23,23 @@ import {
   formatWeight,
   toStorageLb,
 } from '../engine/analytics';
-import { BodyMetric, SavedRoutine, UserProfile, WorkoutSession } from '../types';
+import {
+  BodyMetric,
+  PublishedWorkout,
+  SavedRoutine,
+  UserProfile,
+  WorkoutSession,
+} from '../types';
 
 interface LogTabProps {
   user: UserProfile;
   workouts: WorkoutSession[];
   routines: SavedRoutine[];
+  publishedWorkouts: PublishedWorkout[];
   bodyMetrics: BodyMetric[];
   statsMap: Record<string, ExerciseStats>;
   onLoadRoutine: (routine: SavedRoutine) => void;
+  onLoadPublishedWorkout: (workout: PublishedWorkout) => void;
   onDeleteRoutine: (id: string) => Promise<void>;
   onDeleteWorkout: (id: string) => Promise<void>;
   onRepeatWorkout: (workout: WorkoutSession) => void;
@@ -40,9 +50,11 @@ export const LogTab: React.FC<LogTabProps> = ({
   user,
   workouts,
   routines,
+  publishedWorkouts,
   bodyMetrics,
   statsMap,
   onLoadRoutine,
+  onLoadPublishedWorkout,
   onDeleteRoutine,
   onDeleteWorkout,
   onRepeatWorkout,
@@ -285,6 +297,54 @@ export const LogTab: React.FC<LogTabProps> = ({
           </svg>
         )}
       </div>
+
+      {/* Shared Coach Workouts (Published by Admins for all users) */}
+      {publishedWorkouts.filter((w) => w.isPublished).length > 0 && (
+        <div>
+          <div className="section-header">
+            <h2 className="section-title row" style={{ gap: 6 }}>
+              <Sparkles size={15} color="var(--accent)" /> Coach Workouts (
+              {publishedWorkouts.filter((w) => w.isPublished).length})
+            </h2>
+            <span className="xs-muted">Shared programs</span>
+          </div>
+          <div className="stack-sm">
+            {publishedWorkouts
+              .filter((w) => w.isPublished)
+              .map((pw) => (
+                <div key={pw.id} className="card card-compact stack-sm">
+                  <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong style={{ fontSize: 15 }}>{pw.title}</strong>
+                      {pw.description && (
+                        <div className="xs-muted" style={{ marginTop: 3 }}>
+                          {pw.description}
+                        </div>
+                      )}
+                      <div className="xs-muted" style={{ marginTop: 4, textTransform: 'capitalize' }}>
+                        {pw.splitType.replace('_', ' ')} · {pw.difficulty} · ~{pw.durationMin}m ·
+                        by {pw.createdByName}
+                      </div>
+                    </div>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onLoadPublishedWorkout(pw)}
+                    >
+                      <Play size={13} /> Start
+                    </button>
+                  </div>
+                  <div className="row-wrap" style={{ gap: 5 }}>
+                    {pw.exercises.slice(0, 5).map((ex, idx) => (
+                      <span key={`${ex.exerciseId}-${idx}`} className="pill-tag pill-neutral">
+                        {EXERCISE_MAP[ex.exerciseId]?.name || ex.exerciseId} ({ex.sets}×{ex.reps})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Saved Routines */}
       <div>

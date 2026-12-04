@@ -67,6 +67,14 @@ export function revokeOtherSessions(userId, currentToken) {
   );
 }
 
+export function isConfiguredAdminEmail(email) {
+  const list = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return list.includes(String(email || '').trim().toLowerCase());
+}
+
 export function getUserFromRequest(req) {
   let token = req.cookies?.[SESSION_COOKIE];
   if (!token) {
@@ -78,7 +86,7 @@ export function getUserFromRequest(req) {
   if (!token) return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.name, u.settings_json, u.created_at, s.expires_at
+      `SELECT u.id, u.email, u.name, u.role, u.settings_json, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -95,6 +103,7 @@ export function getUserFromRequest(req) {
     id: row.id,
     email: row.email,
     name: row.name,
+    role: row.role === 'admin' ? 'admin' : 'user',
     settings: safeJsonParse(row.settings_json, {}),
     createdAt: row.created_at,
     token,
@@ -105,6 +114,18 @@ export function requireAuth(req, res, next) {
   const user = getUserFromRequest(req);
   if (!user) {
     return res.status(401).json({ error: 'Authentication required' });
+  }
+  req.user = user;
+  next();
+}
+
+export function requireAdmin(req, res, next) {
+  const user = getUserFromRequest(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  if (user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required.' });
   }
   req.user = user;
   next();

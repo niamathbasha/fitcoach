@@ -5,9 +5,11 @@ import {
   BookOpen,
   CheckCircle2,
   Dumbbell,
+  ShieldCheck,
   User,
 } from 'lucide-react';
 import { api } from './api/client';
+import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { ExercisesTab } from './components/ExercisesTab';
 import { LogTab } from './components/LogTab';
@@ -29,6 +31,7 @@ import {
   GymProfile,
   MuscleId,
   PersonalRecordEvent,
+  PublishedWorkout,
   SavedRoutine,
   SavedRoutineExercise,
   SplitType,
@@ -36,7 +39,7 @@ import {
   WorkoutSession,
 } from './types';
 
-type NavTab = 'workout' | 'recovery' | 'log' | 'exercises' | 'profile';
+type NavTab = 'workout' | 'recovery' | 'log' | 'exercises' | 'profile' | 'admin';
 
 export const App: React.FC = () => {
   const [bootLoading, setBootLoading] = useState(true);
@@ -311,6 +314,22 @@ export const App: React.FC = () => {
     showToast('Backup exported');
   };
 
+  const handleLoadPublishedWorkout = (pw: PublishedWorkout) => {
+    if (!activeGym) return;
+    const pseudoRoutine: SavedRoutine = {
+      id: pw.id,
+      name: pw.title,
+      description: pw.description,
+      exercises: pw.exercises,
+      createdAt: pw.createdAt,
+    };
+    const built = buildWorkoutFromRoutine(pseudoRoutine, activeGym, statsMap);
+    built.splitType = pw.splitType;
+    persistActiveWorkout(built);
+    setTab('workout');
+    showToast(`Loaded "${pw.title}"`);
+  };
+
   if (bootLoading) {
     return (
       <div className="auth-screen">
@@ -340,28 +359,41 @@ export const App: React.FC = () => {
             <span>FitCoach</span>
           </div>
 
-          <div
-            className="sync-badge"
-            title={
-              api.getStorageMode() === 'supabase'
-                ? 'Synced to Supabase Cloud Postgres'
-                : api.getStorageMode() === 'cloud'
-                  ? 'Synced with cloud SQLite database'
-                  : api.getStorageMode() === 'demo'
-                    ? 'Demo sandbox (sign out and create an account for cloud sync)'
-                    : 'Saved locally in your browser'
-            }
-          >
-            <span className={`sync-dot ${syncing ? 'saving' : ''}`} />
-            <span>
-              {syncing
-                ? 'Syncing...'
-                : api.getStorageMode() === 'supabase' || api.getStorageMode() === 'cloud'
-                  ? 'Cloud Synced'
-                  : api.getStorageMode() === 'demo'
-                    ? 'Demo Sandbox'
-                    : 'Saved Locally'}
-            </span>
+          <div className="row" style={{ gap: 8 }}>
+            {data.user.role === 'admin' && (
+              <button
+                type="button"
+                className={`chip ${tab === 'admin' ? 'active' : 'subtle-active'}`}
+                onClick={() => setTab(tab === 'admin' ? 'workout' : 'admin')}
+                id="btn-open-admin"
+              >
+                <ShieldCheck size={13} /> Admin
+              </button>
+            )}
+
+            <div
+              className="sync-badge"
+              title={
+                api.getStorageMode() === 'supabase'
+                  ? 'Synced to Supabase Cloud Postgres'
+                  : api.getStorageMode() === 'cloud'
+                    ? 'Synced with cloud SQLite database'
+                    : api.getStorageMode() === 'demo'
+                      ? 'Demo sandbox (sign out and create an account for cloud sync)'
+                      : 'Saved locally in your browser'
+              }
+            >
+              <span className={`sync-dot ${syncing ? 'saving' : ''}`} />
+              <span>
+                {syncing
+                  ? 'Syncing...'
+                  : api.getStorageMode() === 'supabase' || api.getStorageMode() === 'cloud'
+                    ? 'Cloud Synced'
+                    : api.getStorageMode() === 'demo'
+                      ? 'Demo Sandbox'
+                      : 'Saved Locally'}
+              </span>
+            </div>
           </div>
         </div>
       </header>
@@ -376,11 +408,52 @@ export const App: React.FC = () => {
 
       {/* Active Screen */}
       <main className="main-container">
+        {tab === 'admin' && data.user.role === 'admin' && (
+          <AdminPanel
+            currentUser={data.user}
+            publishedWorkouts={data.publishedWorkouts || []}
+            onCreateWorkout={async (payload) => {
+              const res = await api.createPublishedWorkout(payload);
+              setData((prev) =>
+                prev
+                  ? { ...prev, publishedWorkouts: res.publishedWorkouts, syncedAt: res.syncedAt }
+                  : prev
+              );
+              showToast(
+                payload.isPublished
+                  ? `Published "${payload.title}" for all users`
+                  : `Saved draft "${payload.title}"`
+              );
+            }}
+            onUpdateWorkout={async (id, patch) => {
+              const res = await api.updatePublishedWorkout(id, patch);
+              setData((prev) =>
+                prev
+                  ? { ...prev, publishedWorkouts: res.publishedWorkouts, syncedAt: res.syncedAt }
+                  : prev
+              );
+              showToast('Shared workout updated');
+            }}
+            onDeleteWorkout={async (id) => {
+              const res = await api.deletePublishedWorkout(id);
+              setData((prev) =>
+                prev
+                  ? { ...prev, publishedWorkouts: res.publishedWorkouts, syncedAt: res.syncedAt }
+                  : prev
+              );
+              showToast('Shared workout deleted');
+            }}
+            onLoadPublishedWorkout={handleLoadPublishedWorkout}
+            onClose={() => setTab('workout')}
+          />
+        )}
+
         {tab === 'workout' && activeWorkout && (
           <WorkoutTab
             workout={activeWorkout}
             activeGym={activeGym}
             gyms={data.gyms}
+            publishedWorkouts={data.publishedWorkouts || []}
             recovery={recovery}
             statsMap={statsMap}
             preferences={data.exercisePreferences}
@@ -397,6 +470,7 @@ export const App: React.FC = () => {
               setData(updated);
               showToast(`Saved routine "${name}"`);
             }}
+            onLoadPublishedWorkout={handleLoadPublishedWorkout}
             onSetPreference={async (exId, pref: ExercisePreference) => {
               const updated = await api.setExercisePreference(exId, pref);
               setData(updated);
@@ -423,9 +497,11 @@ export const App: React.FC = () => {
             user={data.user}
             workouts={data.workouts}
             routines={data.routines}
+            publishedWorkouts={data.publishedWorkouts || []}
             bodyMetrics={data.bodyMetrics}
             statsMap={statsMap}
             onLoadRoutine={handleLoadRoutine}
+            onLoadPublishedWorkout={handleLoadPublishedWorkout}
             onDeleteRoutine={async (id) => {
               const updated = await api.deleteRoutine(id);
               setData(updated);
@@ -489,6 +565,7 @@ export const App: React.FC = () => {
               showToast('Gym profile deleted');
             }}
             onExportData={handleExportData}
+            onOpenAdmin={data.user.role === 'admin' ? () => setTab('admin') : undefined}
             onLogout={handleLogout}
           />
         )}

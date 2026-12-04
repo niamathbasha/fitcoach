@@ -1,10 +1,15 @@
 import {
   ActiveWorkout,
+  AdminUserSummary,
   BootstrapPayload,
   ExercisePreference,
+  ExperienceLevel,
   GymProfile,
   PersonalRecordEvent,
+  PublishedWorkout,
   SavedRoutineExercise,
+  SplitType,
+  UserRole,
   UserSettings,
 } from '../types';
 import { localStore } from './localStore';
@@ -334,5 +339,67 @@ export const api = {
       supabase: () => supabaseStore.exportData(),
       cloud: () => request<BootstrapPayload>('/api/export'),
       local: () => localStore.exportData(),
+    }),
+
+  createPublishedWorkout: (payload: {
+    title: string;
+    description: string;
+    splitType: SplitType;
+    difficulty: ExperienceLevel;
+    durationMin: number;
+    exercises: SavedRoutineExercise[];
+    isPublished?: boolean;
+  }) =>
+    dispatch({
+      supabase: () => supabaseStore.createPublishedWorkout(payload),
+      cloud: () =>
+        request<{ publishedWorkouts: PublishedWorkout[]; syncedAt: number }>('/api/admin/workouts', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      local: () => localStore.createPublishedWorkout(payload),
+    }),
+
+  updatePublishedWorkout: (id: string, patch: Partial<PublishedWorkout>) =>
+    dispatch({
+      supabase: () => supabaseStore.updatePublishedWorkout(id, patch),
+      cloud: () =>
+        request<{ publishedWorkouts: PublishedWorkout[]; syncedAt: number }>(
+          `/api/admin/workouts/${id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(patch),
+          }
+        ),
+      local: () => localStore.updatePublishedWorkout(id, patch),
+    }),
+
+  deletePublishedWorkout: (id: string) =>
+    dispatch({
+      supabase: () => supabaseStore.deletePublishedWorkout(id),
+      cloud: () =>
+        request<{ publishedWorkouts: PublishedWorkout[]; syncedAt: number }>(
+          `/api/admin/workouts/${id}`,
+          { method: 'DELETE' }
+        ),
+      local: () => localStore.deletePublishedWorkout(id),
+    }),
+
+  listUsers: () =>
+    dispatch({
+      supabase: () => supabaseStore.listUsers(),
+      cloud: () => request<{ users: AdminUserSummary[]; syncedAt: number }>('/api/admin/users'),
+      local: () => localStore.listUsers(),
+    }),
+
+  setUserRole: (userId: string, role: UserRole) =>
+    dispatch({
+      supabase: () => supabaseStore.setUserRole(userId, role),
+      cloud: () =>
+        request<{ users: AdminUserSummary[]; syncedAt: number }>(`/api/admin/users/${userId}/role`, {
+          method: 'PUT',
+          body: JSON.stringify({ role }),
+        }),
+      local: () => localStore.setUserRole(userId, role),
     }),
 };

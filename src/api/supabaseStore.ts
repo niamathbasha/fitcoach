@@ -2,6 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { EQUIPMENT_LIST, GYM_PRESETS } from '../data/equipment';
 import {
   ActiveWorkout,
+  AdminUserSummary,
   BootstrapPayload,
   EquipmentId,
   ExercisePreference,
@@ -9,8 +10,10 @@ import {
   FitnessGoal,
   GymProfile,
   PersonalRecordEvent,
+  PublishedWorkout,
   SavedRoutineExercise,
   SplitType,
+  UserRole,
   UserSettings,
 } from '../types';
 
@@ -156,6 +159,38 @@ async function ensureProfileAndDefaultGyms(
   }
 }
 
+interface PublishedWorkoutRow {
+  id: string;
+  title: string;
+  description: string;
+  split_type: SplitType;
+  difficulty: ExperienceLevel;
+  duration_min: number;
+  exercises: SavedRoutineExercise[];
+  is_published: boolean;
+  created_by: string | null;
+  created_by_name: string;
+  created_at: number;
+  updated_at: number;
+}
+
+function mapPublishedWorkoutRow(row: PublishedWorkoutRow): PublishedWorkout {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    splitType: row.split_type || 'full_body',
+    difficulty: row.difficulty || 'intermediate',
+    durationMin: Number(row.duration_min) || 45,
+    exercises: Array.isArray(row.exercises) ? row.exercises : [],
+    isPublished: Boolean(row.is_published),
+    createdBy: row.created_by || null,
+    createdByName: row.created_by_name || 'Coach',
+    createdAt: Number(row.created_at) || Date.now(),
+    updatedAt: Number(row.updated_at) || Date.now(),
+  };
+}
+
 async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload> {
   const authUser = await requireUser(client);
   const metaName =
@@ -170,6 +205,7 @@ async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload>
     gymsRes,
     workoutsRes,
     routinesRes,
+    publishedRes,
     overridesRes,
     prefsRes,
     metricsRes,
@@ -184,6 +220,7 @@ async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload>
       .order('completed_at', { ascending: false })
       .limit(200),
     client.from('saved_routines').select('*').eq('user_id', authUser.id).order('created_at', { ascending: false }),
+    client.from('published_workouts').select('*').order('created_at', { ascending: false }),
     client.from('muscle_overrides').select('*').eq('user_id', authUser.id),
     client.from('exercise_preferences').select('*').eq('user_id', authUser.id),
     client.from('body_metrics').select('*').eq('user_id', authUser.id).order('recorded_date', { ascending: true }),
@@ -191,6 +228,13 @@ async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload>
   ]);
 
   if (profileRes.error) throw new Error(profileRes.error.message);
+
+  const role: UserRole = profileRes.data.role === 'admin' ? 'admin' : 'user';
+  const allPublished = (publishedRes.data || []).map((r) =>
+    mapPublishedWorkoutRow(r as PublishedWorkoutRow)
+  );
+  const publishedWorkouts =
+    role === 'admin' ? allPublished : allPublished.filter((w) => w.isPublished);
 
   const muscleOverrides: BootstrapPayload['muscleOverrides'] = {};
   for (const row of overridesRes.data || []) {
@@ -210,6 +254,7 @@ async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload>
       id: authUser.id,
       email: profileRes.data.email || authUser.email || '',
       name: profileRes.data.name || metaName,
+      role,
       settings: { ...DEFAULT_SETTINGS, ...(profileRes.data.settings || {}) },
       createdAt: profileRes.data.created_at ? new Date(profileRes.data.created_at).getTime() : Date.now(),
     },
@@ -237,6 +282,7 @@ async function fetchBootstrap(client: SupabaseClient): Promise<BootstrapPayload>
       exercises: Array.isArray(r.exercises) ? r.exercises : [],
       createdAt: Number(r.created_at) || Date.now(),
     })),
+    publishedWorkouts,
     muscleOverrides,
     exercisePreferences,
     bodyMetrics: (metricsRes.data || []).map((m) => ({
@@ -342,6 +388,7 @@ export function createSupabaseStore(clientProvider: () => SupabaseClient = getSu
           id: user.id,
           email: current.email || user.email || '',
           name: nextName,
+          role: (current.role === 'admin' ? 'admin' : 'user') as UserRole,
           settings: mergedSettings,
           createdAt: current.created_at ? new Date(current.created_at).getTime() : Date.now(),
         },
@@ -681,6 +728,185 @@ export function createSupabaseStore(clientProvider: () => SupabaseClient = getSu
     exportData: async () => {
       const client = clientProvider();
       return fetchBootstrap(client);
+    },
+
+    createPublishedWorkout: async (payload: {
+      title: string;
+      description: string;
+      splitType: SplitType;
+      difficulty: ExperienceLevel;
+      durationMin: number;
+      exercises: SavedRoutineExercise[];
+      isPublished?: boolean;
+    }) => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+      const { data: prof } = await client
+        .from('profiles')
+        .select('name, role')
+        .eq('id', user.id)
+        .single();
+      if (!prof || prof.role !== 'admin') {
+        throw new Error('Admin access required.');
+      }
+
+      const now = Date.now();
+      const { error } = await client.from('published_workouts').insert({
+        title: payload.title.trim().slice(0, 100),
+        description: (payload.description || '').trim().slice(0, 300),
+        split_type: payload.splitType || 'full_body',
+        difficulty: payload.difficulty || 'intermediate',
+        duration_min: Math.max(10, Math.min(240, payload.durationMin || 45)),
+        exercises: payload.exercises || [],
+        is_published: payload.isPublished !== false,
+        created_by: user.id,
+        created_by_name: prof.name || 'Coach',
+        created_at: now,
+        updated_at: now,
+      });
+      if (error) throw new Error(error.message);
+
+      const { data: rows, error: listErr } = await client
+        .from('published_workouts')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (listErr) throw new Error(listErr.message);
+
+      return {
+        publishedWorkouts: (rows || []).map((r) => mapPublishedWorkoutRow(r as PublishedWorkoutRow)),
+        syncedAt: now,
+      };
+    },
+
+    updatePublishedWorkout: async (id: string, patch: Partial<PublishedWorkout>) => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+      const { data: prof } = await client
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+      if (!prof || prof.role !== 'admin') {
+        throw new Error('Admin access required.');
+      }
+
+      const now = Date.now();
+      const updateRow: Record<string, unknown> = { updated_at: now };
+      if (patch.title !== undefined) updateRow.title = patch.title.trim().slice(0, 100);
+      if (patch.description !== undefined)
+        updateRow.description = patch.description.trim().slice(0, 300);
+      if (patch.splitType !== undefined) updateRow.split_type = patch.splitType;
+      if (patch.difficulty !== undefined) updateRow.difficulty = patch.difficulty;
+      if (patch.durationMin !== undefined) updateRow.duration_min = patch.durationMin;
+      if (patch.exercises !== undefined) updateRow.exercises = patch.exercises;
+      if (patch.isPublished !== undefined) updateRow.is_published = patch.isPublished;
+
+      const { error } = await client.from('published_workouts').update(updateRow).eq('id', id);
+      if (error) throw new Error(error.message);
+
+      const { data: rows, error: listErr } = await client
+        .from('published_workouts')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (listErr) throw new Error(listErr.message);
+
+      return {
+        publishedWorkouts: (rows || []).map((r) => mapPublishedWorkoutRow(r as PublishedWorkoutRow)),
+        syncedAt: now,
+      };
+    },
+
+    deletePublishedWorkout: async (id: string) => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+      const { data: prof } = await client
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+      if (!prof || prof.role !== 'admin') {
+        throw new Error('Admin access required.');
+      }
+
+      const { error } = await client.from('published_workouts').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+
+      const { data: rows } = await client
+        .from('published_workouts')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      return {
+        publishedWorkouts: (rows || []).map((r) => mapPublishedWorkoutRow(r as PublishedWorkoutRow)),
+        syncedAt: Date.now(),
+      };
+    },
+
+    listUsers: async (): Promise<{ users: AdminUserSummary[]; syncedAt: number }> => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+      const { data: prof } = await client
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+      if (!prof || prof.role !== 'admin') {
+        throw new Error('Admin access required.');
+      }
+
+      const { data: profiles, error } = await client
+        .from('profiles')
+        .select('id, email, name, role, created_at')
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+
+      return {
+        users: (profiles || []).map((p) => ({
+          id: p.id,
+          email: p.email || '',
+          name: p.name || 'Athlete',
+          role: (p.role === 'admin' ? 'admin' : 'user') as UserRole,
+          workoutCount: 0,
+          createdAt: p.created_at ? new Date(p.created_at).getTime() : Date.now(),
+        })),
+        syncedAt: Date.now(),
+      };
+    },
+
+    setUserRole: async (
+      userId: string,
+      role: UserRole
+    ): Promise<{ users: AdminUserSummary[]; syncedAt: number }> => {
+      const client = clientProvider();
+      const user = await requireUser(client);
+      const { data: prof } = await client
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .single();
+      if (!prof || prof.role !== 'admin') {
+        throw new Error('Admin access required.');
+      }
+
+      const { error } = await client.from('profiles').update({ role }).eq('id', userId);
+      if (error) throw new Error(error.message);
+
+      const { data: profiles } = await client
+        .from('profiles')
+        .select('id, email, name, role, created_at')
+        .order('created_at', { ascending: false });
+
+      return {
+        users: (profiles || []).map((p) => ({
+          id: p.id,
+          email: p.email || '',
+          name: p.name || 'Athlete',
+          role: (p.role === 'admin' ? 'admin' : 'user') as UserRole,
+          workoutCount: 0,
+          createdAt: p.created_at ? new Date(p.created_at).getTime() : Date.now(),
+        })),
+        syncedAt: Date.now(),
+      };
     },
   };
 }

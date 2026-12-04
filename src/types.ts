@@ -105,11 +105,38 @@ export interface UserSettings {
   weeklyGoal: number;
 }
 
+export type UserRole = 'user' | 'admin';
+
 export interface UserProfile {
   id: string;
   email: string;
   name: string;
+  role: UserRole;
   settings: UserSettings;
+  createdAt: number;
+}
+
+export interface PublishedWorkout {
+  id: string;
+  title: string;
+  description: string;
+  splitType: SplitType;
+  difficulty: ExperienceLevel;
+  durationMin: number;
+  exercises: SavedRoutineExercise[];
+  isPublished: boolean;
+  createdBy: string | null;
+  createdByName: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  workoutCount: number;
   createdAt: number;
 }
 
@@ -235,6 +262,7 @@ export interface BootstrapPayload {
   gyms: GymProfile[];
   workouts: WorkoutSession[];
   routines: SavedRoutine[];
+  publishedWorkouts: PublishedWorkout[];
   muscleOverrides: Record<string, MuscleOverride>;
   exercisePreferences: Record<string, ExercisePreference>;
   bodyMetrics: BodyMetric[];

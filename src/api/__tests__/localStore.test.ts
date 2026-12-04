@@ -100,4 +100,49 @@ describe('Static / GitHub Pages Local Store', () => {
     const loggedIn = await localStore.login('secure@test.com', secret);
     expect(loggedIn.user.email).toBe('secure@test.com');
   });
+
+  it('allows admin to publish shared workouts visible to other users while blocking non-admins and hiding drafts', async () => {
+    // Admin (demo) publishes one live workout and one draft
+    const adminBoot = await localStore.loginDemo();
+    expect(adminBoot.user.role).toBe('admin');
+
+    await localStore.createPublishedWorkout({
+      title: 'Community Pull Day',
+      description: 'Shared back & biceps session',
+      splitType: 'pull',
+      difficulty: 'intermediate',
+      durationMin: 45,
+      exercises: [{ exerciseId: 'barbell_bent_over_row', sets: 4, reps: 8 }],
+      isPublished: true,
+    });
+
+    await localStore.createPublishedWorkout({
+      title: 'Secret Draft Plan',
+      description: 'Not live yet',
+      splitType: 'legs',
+      difficulty: 'advanced',
+      durationMin: 60,
+      exercises: [{ exerciseId: 'barbell_back_squat', sets: 5, reps: 5 }],
+      isPublished: false,
+    });
+
+    await localStore.logout();
+
+    // New regular user registers -> sees live published workout, NOT draft, and cannot create admin workouts
+    const userBoot = await localStore.register('Regular', 'regular@test.com', 'UserPass123!');
+    expect(userBoot.user.role).toBe('user');
+    expect(userBoot.publishedWorkouts.some((w) => w.title === 'Community Pull Day')).toBe(true);
+    expect(userBoot.publishedWorkouts.some((w) => w.title === 'Secret Draft Plan')).toBe(false);
+
+    await expect(
+      localStore.createPublishedWorkout({
+        title: 'Sneaky Workout',
+        description: '',
+        splitType: 'push',
+        difficulty: 'beginner',
+        durationMin: 30,
+        exercises: [{ exerciseId: 'push_up', sets: 3, reps: 15 }],
+      })
+    ).rejects.toThrow(/Admin access required/i);
+  });
 });
