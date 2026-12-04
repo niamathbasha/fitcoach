@@ -8,7 +8,7 @@ export interface ExerciseHistoryEntry {
   bestReps: number;
   best1RM: number;
   totalVolume: number;
-  sets: { weight: number; reps: number; rpe: number; isWarmup: boolean }[];
+  sets: { weight: number; reps: number; durationSec: number; rpe: number; isWarmup: boolean }[];
 }
 
 export interface ExerciseStats {
@@ -19,6 +19,20 @@ export interface ExerciseStats {
   totalSessions: number;
   lastSession: ExerciseHistoryEntry | null;
   history: ExerciseHistoryEntry[]; // chronological oldest -> newest
+}
+
+export interface WorkoutHistoryGroup {
+  key: string;
+  title: string;
+  splitType: string;
+  sessions: WorkoutSession[]; // newest -> oldest
+  sessionCount: number;
+  lastCompletedAt: number;
+  bestVolume: number;
+  lastVolume: number;
+  volumeDelta: number | null; // latest minus prior session of same workout
+  avgDurationMin: number;
+  totalPRs: number;
 }
 
 export interface StrengthScoreSummary {
@@ -74,6 +88,7 @@ export function buildExerciseStatsMap(
         sets: workingSets.map((s) => ({
           weight: s.weight,
           reps: s.reps,
+          durationSec: s.durationSec || 0,
           rpe: s.rpe || 8,
           isWarmup: s.isWarmup,
         })),
@@ -343,4 +358,67 @@ export function toStorageLb(displayWeight: number, unit: 'lb' | 'kg'): number {
     return Math.round((displayWeight / 0.453592) * 2) / 2;
   }
   return displayWeight;
+}
+
+export function normalizeWorkoutTitleKey(title: string): string {
+  return (title || 'Workout').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Groups completed workouts by workout name so users can track full history & progression
+ * of each individual workout (e.g., "Push Day", "Upper Body Power", Coach Workouts).
+ */
+export function buildWorkoutHistoryGroups(workouts: WorkoutSession[]): WorkoutHistoryGroup[] {
+  const buckets = new Map<string, WorkoutSession[]>();
+  const newestFirst = [...workouts].sort((a, b) => b.completedAt - a.completedAt);
+
+  for (const w of newestFirst) {
+    const key = normalizeWorkoutTitleKey(w.title);
+    const list = buckets.get(key);
+    if (list) list.push(w);
+    else buckets.set(key, [w]);
+  }
+
+  const groups: WorkoutHistoryGroup[] = [];
+  for (const [key, sessions] of buckets.entries()) {
+    const latest = sessions[0];
+    const prior = sessions[1] || null;
+    const bestVolume = sessions.reduce((best, s) => Math.max(best, s.totalVolume || 0), 0);
+    const avgDurationMin = Math.max(
+      1,
+      Math.round(
+        sessions.reduce((sum, s) => sum + (s.durationSec || 0), 0) / sessions.length / 60
+      )
+    );
+    const totalPRs = sessions.reduce((sum, s) => sum + (s.prs?.length || 0), 0);
+
+    groups.push({
+      key,
+      title: latest.title,
+      splitType: latest.splitType,
+      sessions,
+      sessionCount: sessions.length,
+      lastCompletedAt: latest.completedAt,
+      bestVolume,
+      lastVolume: latest.totalVolume || 0,
+      volumeDelta: prior ? Math.round((latest.totalVolume || 0) - (prior.totalVolume || 0)) : null,
+      avgDurationMin,
+      totalPRs,
+    });
+  }
+
+  return groups.sort((a, b) => b.lastCompletedAt - a.lastCompletedAt);
+}
+
+/**
+ * Returns all past sessions matching a given workout title (newest -> oldest).
+ */
+export function getWorkoutHistoryForTitle(
+  workouts: WorkoutSession[],
+  title: string
+): WorkoutSession[] {
+  const key = normalizeWorkoutTitleKey(title);
+  return workouts
+    .filter((w) => normalizeWorkoutTitleKey(w.title) === key)
+    .sort((a, b) => b.completedAt - a.completedAt);
 }

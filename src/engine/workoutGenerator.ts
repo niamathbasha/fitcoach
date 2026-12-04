@@ -11,6 +11,7 @@ import {
   MuscleRecoveryState,
   SavedRoutine,
   SplitType,
+  WorkoutSession,
   WorkoutSet,
 } from '../types';
 import { ExerciseStats } from './analytics';
@@ -77,47 +78,41 @@ export function buildRecommendedExercise(
   const prev = stats?.lastSession || null;
 
   if (def.metricType === 'timed') {
-    const prevDur = prev?.sets[0]?.reps || gp.timedSec;
-    targetReps = Math.min(90, Math.max(30, prevDur));
-    progressionNote = prev ? `Matched previous ${targetReps}s hold` : 'Core / conditioning interval';
+    const prevDur = prev?.sets[0]?.durationSec || prev?.sets[0]?.reps || gp.timedSec;
+    targetReps = Math.min(300, Math.max(15, prevDur));
+    progressionNote = prev ? `Defaulted to last hold (${targetReps}s)` : 'Core / conditioning interval';
   } else if (def.metricType === 'bodyweight_reps') {
     if (prev && prev.sets.length > 0) {
       const avgReps = Math.round(prev.sets.reduce((s, x) => s + x.reps, 0) / prev.sets.length);
       const avgRpe = prev.sets.reduce((s, x) => s + (x.rpe || 8), 0) / prev.sets.length;
+      targetReps = avgReps;
       if (avgRpe <= 8.2) {
-        targetReps = avgReps + 1;
-        progressionNote = `+1 rep progressive overload (prev avg ${avgReps})`;
+        progressionNote = `Defaulted to last (${avgReps} reps) · Try +1 rep today`;
       } else {
-        targetReps = avgReps;
-        progressionNote = `Consolidate ${avgReps} reps at cleaner form`;
+        progressionNote = `Matched last session (${avgReps} reps)`;
       }
     } else {
       targetReps = gym.experience === 'beginner' ? 8 : gym.experience === 'advanced' ? 14 : 10;
       progressionNote = 'Bodyweight target';
     }
   } else {
-    // Weighted exercise: Progressive Overload Engine
+    // Weighted exercise: default to exact weights used earlier, with progressive overload cue
     if (prev && prev.sets.length > 0) {
       const topSet = prev.sets.reduce((best, cur) => (cur.weight >= best.weight ? cur : best), prev.sets[0]);
       const avgRpe = prev.sets.reduce((s, x) => s + (x.rpe || 8), 0) / prev.sets.length;
       const allHitMin = prev.sets.every((s) => s.reps >= Math.max(4, targetReps - 1));
       const inc = def.barWeight > 0 ? 5 : topSet.weight >= 50 ? 5 : 2.5;
 
+      // Default to last used weight & reps
+      targetWeight = topSet.weight;
+      targetReps = topSet.reps;
+
       if (allHitMin && avgRpe <= 8.3) {
-        // Bump weight!
-        targetWeight = roundToIncrement(topSet.weight + inc, inc);
-        targetReps = Math.max(4, Math.min(topSet.reps, targetReps));
-        progressionNote = `+${inc} lb overload (last: ${topSet.weight} lb × ${topSet.reps})`;
+        progressionNote = `Defaulted to last (${topSet.weight} lb × ${topSet.reps}) · Try +${inc} lb today`;
       } else if (avgRpe <= 8.8) {
-        // Double progression: keep weight, push +1 rep
-        targetWeight = topSet.weight;
-        targetReps = topSet.reps + 1;
-        progressionNote = `+1 rep overload at ${topSet.weight} lb`;
+        progressionNote = `Defaulted to last (${topSet.weight} lb × ${topSet.reps}) · Try +1 rep today`;
       } else {
-        // High RPE last time: hold steady
-        targetWeight = topSet.weight;
-        targetReps = topSet.reps;
-        progressionNote = `Repeat ${topSet.weight} lb × ${topSet.reps} (high RPE last time)`;
+        progressionNote = `Matched last (${topSet.weight} lb × ${topSet.reps}, high RPE)`;
       }
     } else {
       // Cold-start intelligent estimate by equipment & experience
@@ -163,15 +158,30 @@ export function buildRecommendedExercise(
     }
   }
 
-  for (let i = 0; i < workingSetCount; i++) {
-    const prevSet = prev?.sets[i] || prev?.sets[0];
+  const effectiveSetCount = prev && prev.sets.length > 0 ? prev.sets.length : workingSetCount;
+
+  for (let i = 0; i < effectiveSetCount; i++) {
+    const prevSet = prev?.sets[i] || (prev?.sets.length ? prev.sets[prev.sets.length - 1] : undefined);
+    const setWeight =
+      prevSet !== undefined && def.metricType !== 'timed' ? prevSet.weight : targetWeight;
+    const setReps =
+      def.metricType === 'timed'
+        ? 0
+        : prevSet !== undefined && prevSet.reps > 0
+          ? prevSet.reps
+          : targetReps;
+    const setDuration =
+      def.metricType === 'timed'
+        ? prevSet?.durationSec || targetReps
+        : 0;
+
     sets.push({
       id: uid(),
       isWarmup: false,
-      weight: targetWeight,
-      reps: def.metricType === 'timed' ? 0 : targetReps,
-      durationSec: def.metricType === 'timed' ? targetReps : 0,
-      rpe: 8,
+      weight: setWeight,
+      reps: setReps,
+      durationSec: setDuration,
+      rpe: prevSet?.rpe || 8,
       completed: false,
       previousWeight: prevSet?.weight,
       previousReps: prevSet?.reps,
@@ -413,6 +423,67 @@ export function buildWorkoutFromRoutine(
     gymProfileId: gym.id,
     title: routine.name,
     splitType: 'custom',
+    targetMuscles: Array.from(targetSet),
+    startedAt: null,
+    exercises,
+  };
+}
+
+/**
+ * Starts a fresh ActiveWorkout cloned from a previous WorkoutSession, pre-filling every set
+ * with the exact weights, reps, and durations used in that session (unchecked & ready to log).
+ */
+export function buildWorkoutFromSession(
+  session: WorkoutSession,
+  gym: GymProfile
+): ActiveWorkout {
+  const gp = GOAL_PARAMS[gym.goal] || GOAL_PARAMS.hypertrophy;
+  const targetSet = new Set<MuscleId>();
+  const exercises: ActiveWorkoutExercise[] = [];
+
+  for (const ex of session.exercises) {
+    const def = EXERCISE_MAP[ex.exerciseId];
+    if (def) {
+      def.primaryMuscles.forEach((m) => targetSet.add(m));
+    }
+    const sets: WorkoutSet[] = ex.sets.map((s) => ({
+      id: uid(),
+      isWarmup: Boolean(s.isWarmup),
+      weight: s.weight || 0,
+      reps: s.reps || 0,
+      durationSec: s.durationSec || 0,
+      rpe: s.rpe || 8,
+      completed: false,
+      previousWeight: s.isWarmup ? undefined : s.weight,
+      previousReps: s.isWarmup ? undefined : s.reps,
+    }));
+
+    const working = sets.filter((s) => !s.isWarmup);
+    const topSet = working.reduce(
+      (best, cur) => (cur.weight >= best.weight ? cur : best),
+      working[0] || sets[0]
+    );
+
+    exercises.push({
+      instanceId: uid(),
+      exerciseId: ex.exerciseId,
+      name: ex.name || def?.name || ex.exerciseId,
+      supersetGroup: ex.supersetGroup || null,
+      restSec: def ? Math.round((def.defaultRestSec * gp.restMult) / 15) * 15 : 90,
+      progressionNote: topSet
+        ? topSet.weight > 0
+          ? `Loaded earlier weights (${topSet.weight} lb × ${topSet.reps})`
+          : `Loaded earlier session (${topSet.reps} reps)`
+        : undefined,
+      sets,
+    });
+  }
+
+  return {
+    id: uid(),
+    gymProfileId: gym.id,
+    title: session.title,
+    splitType: (session.splitType as SplitType) || 'custom',
     targetMuscles: Array.from(targetSet),
     startedAt: null,
     exercises,

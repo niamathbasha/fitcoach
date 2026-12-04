@@ -7,6 +7,7 @@ import {
   Clock,
   Flame,
   HeartPulse,
+  History,
   Play,
   Scale,
   Sparkles,
@@ -17,12 +18,15 @@ import {
 import { EXERCISE_MAP } from '../data/exercises';
 import { MUSCLE_MAP } from '../data/muscles';
 import {
+  buildWorkoutHistoryGroups,
   computeMuscleVolumeBreakdown,
   computeStrengthScore,
   computeWeeklyStreak,
   ExerciseStats,
   formatWeight,
+  normalizeWorkoutTitleKey,
   toStorageLb,
+  WorkoutHistoryGroup,
 } from '../engine/analytics';
 import {
   BodyMetric,
@@ -64,8 +68,18 @@ export const LogTab: React.FC<LogTabProps> = ({
 }) => {
   const unit = user.settings.unit;
   const [selectedWorkout, setSelectedWorkout] = useState<WorkoutSession | null>(null);
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  const [historyView, setHistoryView] = useState<'by_workout' | 'all'>('by_workout');
   const [healthSyncWorkout, setHealthSyncWorkout] = useState<WorkoutSession | null>(null);
   const [bwInput, setBwInput] = useState('');
+
+  const workoutGroups = useMemo(() => buildWorkoutHistoryGroups(workouts), [workouts]);
+  const groupByKey = useMemo(() => {
+    const map = new Map<string, WorkoutHistoryGroup>();
+    for (const g of workoutGroups) map.set(g.key, g);
+    return map;
+  }, [workoutGroups]);
+  const activeGroup = selectedGroupKey ? groupByKey.get(selectedGroupKey) || null : null;
 
   const strength = useMemo(
     () => computeStrengthScore(statsMap, user.settings.bodyWeightLb, workouts),
@@ -314,37 +328,59 @@ export const LogTab: React.FC<LogTabProps> = ({
           <div className="stack-sm">
             {publishedWorkouts
               .filter((w) => w.isPublished)
-              .map((pw) => (
-                <div key={pw.id} className="card card-compact stack-sm">
-                  <div className="row-between" style={{ alignItems: 'flex-start' }}>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <strong style={{ fontSize: 15 }}>{pw.title}</strong>
-                      {pw.description && (
-                        <div className="xs-muted" style={{ marginTop: 3 }}>
-                          {pw.description}
+              .map((pw) => {
+                const hist = groupByKey.get(normalizeWorkoutTitleKey(pw.title));
+                return (
+                  <div key={pw.id} className="card card-compact stack-sm">
+                    <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: 15 }}>{pw.title}</strong>
+                          {hist && (
+                            <span className="pill-tag pill-fresh">
+                              Done {hist.sessionCount}×
+                            </span>
+                          )}
                         </div>
-                      )}
-                      <div className="xs-muted" style={{ marginTop: 4, textTransform: 'capitalize' }}>
-                        {pw.splitType.replace('_', ' ')} · {pw.difficulty} · ~{pw.durationMin}m ·
-                        by {pw.createdByName}
+                        {pw.description && (
+                          <div className="xs-muted" style={{ marginTop: 3 }}>
+                            {pw.description}
+                          </div>
+                        )}
+                        <div className="xs-muted" style={{ marginTop: 4, textTransform: 'capitalize' }}>
+                          {pw.splitType.replace('_', ' ')} · {pw.difficulty} · ~{pw.durationMin}m ·
+                          by {pw.createdByName}
+                        </div>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        {hist && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="View history for this workout"
+                            onClick={() => setSelectedGroupKey(hist.key)}
+                          >
+                            <History size={14} />
+                          </button>
+                        )}
+                        <button
+                          className="btn btn-primary btn-sm"
+                          onClick={() => onLoadPublishedWorkout(pw)}
+                        >
+                          <Play size={13} /> Start
+                        </button>
                       </div>
                     </div>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      onClick={() => onLoadPublishedWorkout(pw)}
-                    >
-                      <Play size={13} /> Start
-                    </button>
+                    <div className="row-wrap" style={{ gap: 5 }}>
+                      {pw.exercises.slice(0, 5).map((ex, idx) => (
+                        <span key={`${ex.exerciseId}-${idx}`} className="pill-tag pill-neutral">
+                          {EXERCISE_MAP[ex.exerciseId]?.name || ex.exerciseId} ({ex.sets}×{ex.reps})
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <div className="row-wrap" style={{ gap: 5 }}>
-                    {pw.exercises.slice(0, 5).map((ex, idx) => (
-                      <span key={`${ex.exerciseId}-${idx}`} className="pill-tag pill-neutral">
-                        {EXERCISE_MAP[ex.exerciseId]?.name || ex.exerciseId} ({ex.sets}×{ex.reps})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
           </div>
         </div>
       )}
@@ -362,43 +398,146 @@ export const LogTab: React.FC<LogTabProps> = ({
           </div>
         ) : (
           <div className="stack-sm">
-            {routines.map((rt) => (
-              <div key={rt.id} className="card card-compact row-between">
-                <div style={{ minWidth: 0 }}>
-                  <strong style={{ fontSize: 14.5 }}>{rt.name}</strong>
-                  <div className="xs-muted" style={{ marginTop: 2 }}>
-                    {rt.exercises.length} exercises{rt.description ? ` · ${rt.description}` : ''}
+            {routines.map((rt) => {
+              const hist = groupByKey.get(normalizeWorkoutTitleKey(rt.name));
+              return (
+                <div key={rt.id} className="card card-compact row-between">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14.5 }}>{rt.name}</strong>
+                      {hist && (
+                        <span className="pill-tag pill-fresh">
+                          Done {hist.sessionCount}×
+                        </span>
+                      )}
+                    </div>
+                    <div className="xs-muted" style={{ marginTop: 2 }}>
+                      {rt.exercises.length} exercises
+                      {hist
+                        ? ` · Last ${new Date(hist.lastCompletedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
+                        : rt.description
+                          ? ` · ${rt.description}`
+                          : ''}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    {hist && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="View history for this routine"
+                        onClick={() => setSelectedGroupKey(hist.key)}
+                      >
+                        <History size={14} />
+                      </button>
+                    )}
+                    <button className="btn btn-primary btn-sm" onClick={() => onLoadRoutine(rt)}>
+                      <Play size={13} /> Load
+                    </button>
+                    <button
+                      className="icon-btn"
+                      title="Delete routine"
+                      onClick={() => onDeleteRoutine(rt.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
                 </div>
-                <div className="row" style={{ gap: 6 }}>
-                  <button className="btn btn-primary btn-sm" onClick={() => onLoadRoutine(rt)}>
-                    <Play size={13} /> Load
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="Delete routine"
-                    onClick={() => onDeleteRoutine(rt.id)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Workout History */}
+      {/* Workout History (By Workout or All Sessions) */}
       <div>
         <div className="section-header">
           <h2 className="section-title row" style={{ gap: 6 }}>
-            <Calendar size={15} color="var(--accent)" /> Workout History
+            <Calendar size={15} color="var(--accent)" /> Workout History ({workouts.length})
           </h2>
+          {workouts.length > 0 && (
+            <div className="row" style={{ gap: 5 }}>
+              <button
+                type="button"
+                className={`chip ${historyView === 'by_workout' ? 'active' : ''}`}
+                onClick={() => setHistoryView('by_workout')}
+                id="btn-history-by-workout"
+              >
+                By Workout
+              </button>
+              <button
+                type="button"
+                className={`chip ${historyView === 'all' ? 'active' : ''}`}
+                onClick={() => setHistoryView('all')}
+                id="btn-history-all"
+              >
+                All Sessions
+              </button>
+            </div>
+          )}
         </div>
         {workouts.length === 0 ? (
           <div className="card" style={{ textAlign: 'center', padding: 28 }}>
             <div style={{ fontWeight: 700, marginBottom: 4 }}>No workouts logged yet</div>
             <div className="muted">Complete your first session on the Workout tab to unlock analytics.</div>
+          </div>
+        ) : historyView === 'by_workout' ? (
+          <div className="stack-sm">
+            {workoutGroups.map((g) => (
+              <div
+                key={g.key}
+                className="card card-compact stack-sm"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setSelectedGroupKey(g.key)}
+              >
+                <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14.5 }}>{g.title}</strong>
+                      <span className="pill-tag pill-neutral">
+                        {g.sessionCount} {g.sessionCount === 1 ? 'session' : 'sessions'}
+                      </span>
+                      {g.volumeDelta !== null && g.volumeDelta !== 0 && (
+                        <span
+                          className={`pill-tag ${g.volumeDelta > 0 ? 'pill-fresh' : 'pill-recovering'}`}
+                        >
+                          {g.volumeDelta > 0 ? '+' : ''}
+                          {formatWeight(g.volumeDelta, unit).toLocaleString()} {unit}
+                        </span>
+                      )}
+                    </div>
+                    <div className="xs-muted tabular" style={{ marginTop: 4 }}>
+                      Last:{' '}
+                      {new Date(g.lastCompletedAt).toLocaleDateString(undefined, {
+                        weekday: 'short',
+                        month: 'short',
+                        day: 'numeric',
+                      })}{' '}
+                      · Best {formatWeight(g.bestVolume, unit).toLocaleString()} {unit} · ~
+                      {g.avgDurationMin}m avg
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onRepeatWorkout(g.sessions[0])}
+                      title="Start this workout defaulting to your last used weights"
+                    >
+                      <Play size={12} /> Start
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="View full workout history"
+                      onClick={() => setSelectedGroupKey(g.key)}
+                    >
+                      <ChevronRight size={16} color="var(--text-muted)" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
           <div className="stack-sm">
@@ -428,12 +567,176 @@ export const LogTab: React.FC<LogTabProps> = ({
                     {formatWeight(w.totalVolume, unit).toLocaleString()} {unit}
                   </div>
                 </div>
-                <ChevronRight size={17} color="var(--text-muted)" />
+                <div className="row" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Remove whole workout"
+                    onClick={async () => {
+                      if (confirm(`Remove "${w.title}" from workout history?`)) {
+                        await onDeleteWorkout(w.id);
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} color="var(--fatigued)" />
+                  </button>
+                  <ChevronRight
+                    size={17}
+                    color="var(--text-muted)"
+                    onClick={() => setSelectedWorkout(w)}
+                  />
+                </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      {/* Per-Workout Grouped History Modal */}
+      {activeGroup && (
+        <div className="modal-backdrop" onClick={() => setSelectedGroupKey(null)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 className="modal-title row" style={{ gap: 7 }}>
+                  <History size={18} color="var(--accent)" /> {activeGroup.title}
+                </h3>
+                <div className="xs-muted" style={{ marginTop: 2 }}>
+                  {activeGroup.sessionCount} logged{' '}
+                  {activeGroup.sessionCount === 1 ? 'session' : 'sessions'} · Best{' '}
+                  {formatWeight(activeGroup.bestVolume, unit).toLocaleString()} {unit}
+                </div>
+              </div>
+              <button className="icon-btn" onClick={() => setSelectedGroupKey(null)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="stack-sm">
+              <button
+                type="button"
+                className="btn btn-primary btn-block"
+                onClick={() => {
+                  onRepeatWorkout(activeGroup.sessions[0]);
+                  setSelectedGroupKey(null);
+                }}
+              >
+                <Play size={15} /> Start Workout (Default with Last Weights)
+              </button>
+
+              {activeGroup.sessions.map((session, idx) => {
+                const prior = activeGroup.sessions[idx + 1];
+                const diff = prior ? session.totalVolume - prior.totalVolume : null;
+                return (
+                  <div key={session.id} className="card card-compact stack-sm">
+                    <div className="row-between">
+                      <div>
+                        <strong style={{ fontSize: 13.5 }}>
+                          {new Date(session.completedAt).toLocaleDateString(undefined, {
+                            weekday: 'short',
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })}
+                        </strong>
+                        <div className="xs-muted tabular" style={{ marginTop: 2 }}>
+                          {Math.max(1, Math.round(session.durationSec / 60))}m ·{' '}
+                          {formatWeight(session.totalVolume, unit).toLocaleString()} {unit} · RPE{' '}
+                          {session.perceivedExertion}
+                          {diff !== null && diff !== 0 && (
+                            <span
+                              style={{
+                                marginLeft: 6,
+                                color: diff > 0 ? 'var(--fresh)' : 'var(--recovering)',
+                                fontWeight: 700,
+                              }}
+                            >
+                              ({diff > 0 ? '+' : ''}
+                              {formatWeight(diff, unit).toLocaleString()} {unit})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="row" style={{ gap: 5 }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setSelectedGroupKey(null);
+                            setSelectedWorkout(session);
+                          }}
+                        >
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Remove this workout session"
+                          onClick={async () => {
+                            if (confirm('Remove this whole workout from history?')) {
+                              await onDeleteWorkout(session.id);
+                              if (activeGroup.sessions.length <= 1) {
+                                setSelectedGroupKey(null);
+                              }
+                            }
+                          }}
+                        >
+                          <Trash2 size={14} color="var(--fatigued)" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="stack-sm" style={{ gap: 4 }}>
+                      {session.exercises.map((ex, eIdx) => {
+                        const working = ex.sets.filter((s) => !s.isWarmup);
+                        const summary = working
+                          .map((s) =>
+                            s.weight > 0
+                              ? `${formatWeight(s.weight, unit)}×${s.reps}`
+                              : s.durationSec > 0
+                                ? `${s.durationSec}s`
+                                : `${s.reps}r`
+                          )
+                          .join(', ');
+                        return (
+                          <div key={`${ex.exerciseId}-${eIdx}`} className="row-between xs-muted tabular">
+                            <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                              {ex.name}
+                            </span>
+                            <span>{summary || '—'}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {activeGroup.sessions.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-block btn-sm"
+                  onClick={async () => {
+                    if (
+                      confirm(
+                        `Remove all ${activeGroup.sessions.length} logged sessions of "${activeGroup.title}"?`
+                      )
+                    ) {
+                      for (const s of activeGroup.sessions) {
+                        await onDeleteWorkout(s.id);
+                      }
+                      setSelectedGroupKey(null);
+                    }
+                  }}
+                >
+                  <Trash2 size={14} /> Remove All {activeGroup.sessions.length} Sessions of This
+                  Workout
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Workout Detail Modal */}
       {selectedWorkout && (
@@ -522,29 +825,26 @@ export const LogTab: React.FC<LogTabProps> = ({
               >
                 <HeartPulse size={15} color="var(--accent)" /> Update to Mobile (Apple Health / TCX / Calendar)
               </button>
-              <div className="row">
-                <button
-                  className="btn btn-primary"
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    onRepeatWorkout(selectedWorkout);
+              <button
+                className="btn btn-primary btn-block"
+                onClick={() => {
+                  onRepeatWorkout(selectedWorkout);
+                  setSelectedWorkout(null);
+                }}
+              >
+                <Play size={15} /> Start Workout (Default with These Weights)
+              </button>
+              <button
+                className="btn btn-danger btn-block btn-sm"
+                onClick={async () => {
+                  if (confirm('Remove this whole workout from history?')) {
+                    await onDeleteWorkout(selectedWorkout.id);
                     setSelectedWorkout(null);
-                  }}
-                >
-                  <Play size={15} /> Repeat Workout
-                </button>
-                <button
-                  className="btn btn-danger"
-                  onClick={async () => {
-                    if (confirm('Delete this workout from history?')) {
-                      await onDeleteWorkout(selectedWorkout.id);
-                      setSelectedWorkout(null);
-                    }
-                  }}
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
+                  }
+                }}
+              >
+                <Trash2 size={14} /> Remove Whole Workout
+              </button>
             </div>
           </div>
         </div>

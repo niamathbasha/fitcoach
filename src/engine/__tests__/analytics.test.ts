@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildExerciseStatsMap,
+  buildWorkoutHistoryGroups,
   calcEpley1RM,
   computeMuscleVolumeBreakdown,
   computePlatesPerSide,
@@ -8,6 +9,7 @@ import {
   computeWeeklyStreak,
   detectWorkoutPRs,
   formatWeight,
+  getWorkoutHistoryForTitle,
   toStorageLb,
 } from '../analytics';
 import { WorkoutSession } from '../../types';
@@ -230,5 +232,74 @@ describe('Analytics, 1RM, PRs & Plate Calculator Engine', () => {
     expect(formatWeight(220, 'lb')).toBe(220);
     expect(formatWeight(220, 'kg')).toBeCloseTo(100, 0);
     expect(toStorageLb(100, 'kg')).toBeCloseTo(220.5, 0);
+  });
+
+  it('tracks per-workout history groups with session count, best volume, and progression delta', () => {
+    const now = Date.now();
+    const sessions: WorkoutSession[] = [
+      {
+        id: 'p1',
+        gymProfileId: 'g1',
+        title: 'Push Day',
+        splitType: 'push',
+        startedAt: now - 7 * DAY,
+        completedAt: now - 7 * DAY,
+        durationSec: 2400,
+        totalVolume: 8000,
+        totalSets: 12,
+        totalReps: 96,
+        perceivedExertion: 8,
+        notes: '',
+        prs: [],
+        exercises: [],
+      },
+      {
+        id: 'p2',
+        gymProfileId: 'g1',
+        title: '  push   day ',
+        splitType: 'push',
+        startedAt: now - 2 * DAY,
+        completedAt: now - 2 * DAY,
+        durationSec: 3000,
+        totalVolume: 8650,
+        totalSets: 12,
+        totalReps: 100,
+        perceivedExertion: 8,
+        notes: '',
+        prs: [],
+        exercises: [],
+      },
+      {
+        id: 'l1',
+        gymProfileId: 'g1',
+        title: 'Leg Power',
+        splitType: 'legs',
+        startedAt: now - DAY,
+        completedAt: now - DAY,
+        durationSec: 2700,
+        totalVolume: 12000,
+        totalSets: 14,
+        totalReps: 110,
+        perceivedExertion: 9,
+        notes: '',
+        prs: [],
+        exercises: [],
+      },
+    ];
+
+    const groups = buildWorkoutHistoryGroups(sessions);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].title).toBe('Leg Power');
+    expect(groups[0].volumeDelta).toBeNull();
+
+    const pushGroup = groups.find((g) => g.key === 'push day');
+    expect(pushGroup).toBeDefined();
+    expect(pushGroup!.sessionCount).toBe(2);
+    expect(pushGroup!.bestVolume).toBe(8650);
+    expect(pushGroup!.volumeDelta).toBe(650);
+    expect(pushGroup!.avgDurationMin).toBe(45);
+
+    const byTitle = getWorkoutHistoryForTitle(sessions, 'Push Day');
+    expect(byTitle.map((s) => s.id)).toEqual(['p2', 'p1']);
   });
 });

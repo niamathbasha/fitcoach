@@ -5,7 +5,11 @@ import {
   BookOpen,
   CheckCircle2,
   Dumbbell,
+  Play,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
   User,
 } from 'lucide-react';
 import { api } from './api/client';
@@ -18,11 +22,12 @@ import { ProfileTab } from './components/ProfileTab';
 import { RecoveryTab } from './components/RecoveryTab';
 import { WorkoutTab } from './components/WorkoutTab';
 import { EXERCISE_MAP } from './data/exercises';
-import { buildExerciseStatsMap } from './engine/analytics';
+import { buildExerciseStatsMap, buildWorkoutHistoryGroups } from './engine/analytics';
 import { computeMuscleRecovery } from './engine/recovery';
 import {
   buildRecommendedExercise,
   buildWorkoutFromRoutine,
+  buildWorkoutFromSession,
   generateSmartWorkout,
 } from './engine/workoutGenerator';
 import {
@@ -51,6 +56,7 @@ export const App: React.FC = () => {
   const [bootLoading, setBootLoading] = useState(true);
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [activeWorkout, setActiveWorkout] = useState<ActiveWorkout | null>(null);
+  const [workoutDismissed, setWorkoutDismissed] = useState(false);
   const [tab, setTab] = useState<NavTab>('workout');
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -117,9 +123,9 @@ export const App: React.FC = () => {
     [data?.workouts, data?.muscleOverrides]
   );
 
-  // Auto-generate an initial smart workout if none is active
+  // Auto-generate an initial smart workout if none is active (unless user explicitly removed it)
   useEffect(() => {
-    if (data && activeGym && !activeWorkout) {
+    if (data && activeGym && !activeWorkout && !workoutDismissed) {
       const generated = generateSmartWorkout({
         gym: activeGym,
         recovery,
@@ -129,11 +135,12 @@ export const App: React.FC = () => {
       });
       setActiveWorkout(generated);
     }
-  }, [data, activeGym, activeWorkout, recovery, statsMap, regenSeed]);
+  }, [data, activeGym, activeWorkout, workoutDismissed, recovery, statsMap, regenSeed]);
 
   // Debounced cloud sync of active in-progress workout
   const persistActiveWorkout = (next: ActiveWorkout | null) => {
     setActiveWorkout(next);
+    if (next) setWorkoutDismissed(false);
     if (!data) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     setSyncing(true);
@@ -150,9 +157,33 @@ export const App: React.FC = () => {
     }, 650);
   };
 
+  const handleRemoveActiveWorkout = () => {
+    setWorkoutDismissed(true);
+    persistActiveWorkout(null);
+    showToast('Active workout removed');
+  };
+
+  const handleStartBlankWorkout = () => {
+    if (!activeGym) return;
+    const blank: ActiveWorkout = {
+      id: Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
+      gymProfileId: activeGym.id,
+      title: 'Custom Workout',
+      splitType: 'custom',
+      targetMuscles: [],
+      startedAt: Date.now(),
+      exercises: [],
+    };
+    setWorkoutDismissed(false);
+    persistActiveWorkout(blank);
+    setTab('workout');
+    showToast('Started blank workout — tap Add Exercise to build');
+  };
+
   const handleAuthenticated = (payload: BootstrapPayload) => {
     setData(payload);
     setActiveWorkout(payload.activeWorkout || null);
+    setWorkoutDismissed(false);
     setTab('workout');
     showToast(`Welcome back, ${payload.user.name}!`);
   };
@@ -161,12 +192,14 @@ export const App: React.FC = () => {
     await api.logout();
     setData(null);
     setActiveWorkout(null);
+    setWorkoutDismissed(false);
   };
 
   const handleRegenerate = (opts?: { splitOverride?: SplitType; customMuscles?: MuscleId[] }) => {
     if (!data || !activeGym) return;
     const nextSeed = regenSeed + 1;
     setRegenSeed(nextSeed);
+    setWorkoutDismissed(false);
     const next = generateSmartWorkout({
       gym: activeGym,
       recovery,
@@ -279,7 +312,7 @@ export const App: React.FC = () => {
   };
 
   const handleAddExerciseFromLibrary = (exerciseId: string) => {
-    if (!activeWorkout || !activeGym) return;
+    if (!activeGym) return;
     const def = EXERCISE_MAP[exerciseId];
     if (!def) return;
     const built = buildRecommendedExercise(
@@ -288,10 +321,22 @@ export const App: React.FC = () => {
       statsMap,
       null
     );
-    persistActiveWorkout({
-      ...activeWorkout,
-      exercises: [...activeWorkout.exercises, built],
-    });
+    if (!activeWorkout) {
+      persistActiveWorkout({
+        id: Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
+        gymProfileId: activeGym.id,
+        title: 'Custom Workout',
+        splitType: 'custom',
+        targetMuscles: [...def.primaryMuscles],
+        startedAt: null,
+        exercises: [built],
+      });
+    } else {
+      persistActiveWorkout({
+        ...activeWorkout,
+        exercises: [...activeWorkout.exercises, built],
+      });
+    }
     setTab('workout');
     showToast(`Added ${def.name}`);
   };
@@ -301,27 +346,21 @@ export const App: React.FC = () => {
     const built = buildWorkoutFromRoutine(routine, activeGym, statsMap);
     persistActiveWorkout(built);
     setTab('workout');
-    showToast(`Loaded "${routine.name}"`);
+    showToast(`Loaded "${routine.name}" with previous weights`);
   };
 
   const handleRepeatWorkout = (session: WorkoutSession) => {
     if (!activeGym) return;
-    const pseudoRoutine: SavedRoutine = {
-      id: session.id,
-      name: session.title,
-      description: '',
-      createdAt: session.completedAt,
-      exercises: session.exercises.map((ex) => {
-        const working = ex.sets.filter((s) => !s.isWarmup);
-        return {
-          exerciseId: ex.exerciseId,
-          sets: Math.max(1, working.length),
-          reps: working[0]?.reps || 10,
-          supersetGroup: ex.supersetGroup || null,
-        };
-      }),
-    };
-    handleLoadRoutine(pseudoRoutine);
+    const built = buildWorkoutFromSession(session, activeGym);
+    persistActiveWorkout(built);
+    setTab('workout');
+    showToast(`Loaded "${session.title}" with earlier weights`);
+  };
+
+  const handleDeleteWorkout = async (id: string) => {
+    const updated = await api.deleteWorkout(id);
+    setData(updated);
+    showToast('Workout removed from history');
   };
 
   const handleExportData = async () => {
@@ -498,6 +537,7 @@ export const App: React.FC = () => {
         {tab === 'workout' && activeWorkout && (
           <WorkoutTab
             workout={activeWorkout}
+            workouts={data.workouts}
             activeGym={activeGym}
             gyms={data.gyms}
             publishedWorkouts={data.publishedWorkouts || []}
@@ -518,12 +558,110 @@ export const App: React.FC = () => {
               showToast(`Saved routine "${name}"`);
             }}
             onLoadPublishedWorkout={handleLoadPublishedWorkout}
+            onRepeatWorkout={handleRepeatWorkout}
+            onDeleteWorkout={handleDeleteWorkout}
+            onRemoveActiveWorkout={handleRemoveActiveWorkout}
             onSetPreference={async (exId, pref: ExercisePreference) => {
               const updated = await api.setExercisePreference(exId, pref);
               setData(updated);
               showToast('Exercise preference updated');
             }}
           />
+        )}
+
+        {tab === 'workout' && !activeWorkout && (
+          <div className="stack-md">
+            <div className="card" style={{ textAlign: 'center', padding: '28px 20px' }}>
+              <div
+                className="brand-icon"
+                style={{ width: 46, height: 46, margin: '0 auto 12px', borderRadius: 14 }}
+              >
+                <Dumbbell size={22} />
+              </div>
+              <h2 className="page-title" style={{ fontSize: 21, marginBottom: 6 }}>
+                No Active Workout
+              </h2>
+              <p className="muted" style={{ margin: '0 auto 18px', maxWidth: 360 }}>
+                Generate a fresh workout pre-filled with your earlier weights, start from scratch,
+                or repeat one of your recent workouts below.
+              </p>
+              <div className="stack-sm">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-block btn-lg"
+                  onClick={() => handleRegenerate()}
+                  id="btn-start-smart-workout"
+                >
+                  <RefreshCw size={16} /> Generate Smart Workout
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-block"
+                  onClick={handleStartBlankWorkout}
+                  id="btn-start-blank-workout"
+                >
+                  <Plus size={16} /> Start Empty Custom Workout
+                </button>
+              </div>
+            </div>
+
+            {data.workouts.length > 0 && (
+              <div className="stack-sm">
+                <h3 className="section-title">Start From Previous Workouts (Last Weights)</h3>
+                {buildWorkoutHistoryGroups(data.workouts)
+                  .slice(0, 5)
+                  .map((g) => (
+                    <div key={g.key} className="card card-compact row-between">
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ fontSize: 14.5 }}>{g.title}</strong>
+                        <div className="xs-muted" style={{ marginTop: 2 }}>
+                          Done {g.sessionCount}× · Last{' '}
+                          {new Date(g.lastCompletedAt).toLocaleDateString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleRepeatWorkout(g.sessions[0])}
+                      >
+                        <Play size={13} /> Start
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {(data.publishedWorkouts || []).filter((w) => w.isPublished).length > 0 && (
+              <div className="stack-sm">
+                <h3 className="section-title row" style={{ gap: 6 }}>
+                  <Sparkles size={15} color="var(--accent)" /> Coach Workouts
+                </h3>
+                {(data.publishedWorkouts || [])
+                  .filter((w) => w.isPublished)
+                  .slice(0, 4)
+                  .map((pw) => (
+                    <div key={pw.id} className="card card-compact row-between">
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ fontSize: 14.5 }}>{pw.title}</strong>
+                        <div className="xs-muted" style={{ marginTop: 2 }}>
+                          {pw.exercises.length} exercises · ~{pw.durationMin}m
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleLoadPublishedWorkout(pw)}
+                      >
+                        <Play size={13} /> Load
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         )}
 
         {tab === 'recovery' && (
@@ -554,11 +692,7 @@ export const App: React.FC = () => {
               setData(updated);
               showToast('Routine removed');
             }}
-            onDeleteWorkout={async (id) => {
-              const updated = await api.deleteWorkout(id);
-              setData(updated);
-              showToast('Workout deleted');
-            }}
+            onDeleteWorkout={handleDeleteWorkout}
             onRepeatWorkout={handleRepeatWorkout}
             onLogBodyWeight={async (weightLb) => {
               const updated = await api.logBodyWeight(weightLb);

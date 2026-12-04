@@ -7,6 +7,7 @@ import { computeMuscleRecovery } from '../recovery';
 import {
   buildRecommendedExercise,
   buildWorkoutFromRoutine,
+  buildWorkoutFromSession,
   generateSmartWorkout,
   getSimilarExercises,
   searchExercises,
@@ -104,7 +105,7 @@ describe('Smart Workout Generator & Progressive Overload Engine', () => {
     }
   });
 
-  it('applies progressive overload (+5 lb bump when hitting target reps at RPE <= 8.3)', () => {
+  it('defaults starting workout sets to exact earlier per-set weights while suggesting +5 lb overload', () => {
     const now = Date.now();
     const priorWorkouts: WorkoutSession[] = [
       {
@@ -126,9 +127,9 @@ describe('Smart Workout Generator & Progressive Overload Engine', () => {
             exerciseId: 'barbell_bench_press',
             name: 'Barbell Bench Press',
             sets: [
-              { id: '1', isWarmup: false, weight: 175, reps: 9, durationSec: 0, rpe: 7.5, completed: true },
+              { id: '1', isWarmup: false, weight: 155, reps: 10, durationSec: 0, rpe: 7.5, completed: true },
               { id: '2', isWarmup: false, weight: 175, reps: 9, durationSec: 0, rpe: 8, completed: true },
-              { id: '3', isWarmup: false, weight: 175, reps: 9, durationSec: 0, rpe: 8, completed: true },
+              { id: '3', isWarmup: false, weight: 185, reps: 8, durationSec: 0, rpe: 8, completed: true },
             ],
           },
         ],
@@ -146,9 +147,22 @@ describe('Smart Workout Generator & Progressive Overload Engine', () => {
     expect(warmups.length).toBeGreaterThanOrEqual(1);
     expect(warmups[0].weight).toBeLessThan(working[0].weight);
 
-    // Progressive overload bumped 175 lb -> 180 lb
-    expect(working[0].weight).toBe(180);
+    // Working sets default to exact earlier per-set pyramid weights & reps
+    expect(working.map((s) => [s.weight, s.reps])).toEqual([
+      [155, 10],
+      [175, 9],
+      [185, 8],
+    ]);
     expect(rec.progressionNote).toContain('+5 lb');
+
+    // buildWorkoutFromSession clones exact earlier session weights unchecked
+    const cloned = buildWorkoutFromSession(priorWorkouts[0], gym);
+    expect(cloned.title).toBe('Push');
+    expect(cloned.exercises[0].sets.map((s) => [s.weight, s.reps, s.completed])).toEqual([
+      [155, 10, false],
+      [175, 9, false],
+      [185, 8, false],
+    ]);
   });
 
   it('holds weight steady when previous session had very high RPE (>= 9)', () => {
