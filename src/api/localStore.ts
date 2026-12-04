@@ -573,7 +573,7 @@ function createDemoAccount(): StoredAccount {
     email: 'demo@fitcoach.app',
     passwordHash: 'demo-sandbox-only',
     name: 'Alex Rivera',
-    role: 'admin',
+    role: 'user',
     settings: { ...defaultSettings(), bodyWeightLb: 176 },
     createdAt: now - 25 * DAY,
     gyms,
@@ -614,6 +614,8 @@ function createDemoAccount(): StoredAccount {
   };
 }
 
+const OWNER_ADMIN_EMAIL = 'niamathbasha@gmail.com';
+
 function visiblePublished(db: LocalDatabase, role: UserRole): PublishedWorkout[] {
   const all = db.publishedWorkouts || [];
   return role === 'admin' ? all : all.filter((w) => w.isPublished);
@@ -621,7 +623,14 @@ function visiblePublished(db: LocalDatabase, role: UserRole): PublishedWorkout[]
 
 function toBootstrap(acc: StoredAccount, db?: LocalDatabase): BootstrapPayload {
   const effectiveDb = db || readDb();
-  const role: UserRole = acc.role === 'admin' ? 'admin' : 'user';
+  const role: UserRole =
+    acc.email.toLowerCase() === OWNER_ADMIN_EMAIL
+      ? 'admin'
+      : acc.id === 'demo-user'
+        ? 'user'
+        : acc.role === 'admin'
+          ? 'admin'
+          : 'user';
   return {
     user: {
       id: acc.id,
@@ -669,8 +678,8 @@ export const localStore = {
     const db = readDb();
     if (!db.accounts['demo-user']) {
       db.accounts['demo-user'] = createDemoAccount();
-    } else if (db.accounts['demo-user'].role !== 'admin') {
-      db.accounts['demo-user'].role = 'admin';
+    } else if (db.accounts['demo-user'].role !== 'user') {
+      db.accounts['demo-user'].role = 'user';
     }
     db.currentUserId = 'demo-user';
     writeDb(db);
@@ -699,7 +708,7 @@ export const localStore = {
       email: cleanEmail,
       passwordHash,
       name: name.trim().slice(0, 80) || 'Athlete',
-      role: 'user',
+      role: cleanEmail === OWNER_ADMIN_EMAIL ? 'admin' : 'user',
       settings: defaultSettings(),
       createdAt: Date.now(),
       gyms,
@@ -722,6 +731,9 @@ export const localStore = {
     const acc = Object.values(db.accounts).find((a) => a.email === cleanEmail);
     if (!acc || !(await verifyLocalPassword(password, acc.passwordHash))) {
       throw new Error('Invalid email or password.');
+    }
+    if (cleanEmail === OWNER_ADMIN_EMAIL && acc.role !== 'admin') {
+      acc.role = 'admin';
     }
     db.currentUserId = acc.id;
     writeDb(db);

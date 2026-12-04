@@ -101,9 +101,25 @@ describe('Static / GitHub Pages Local Store', () => {
     expect(loggedIn.user.email).toBe('secure@test.com');
   });
 
-  it('allows admin to publish shared workouts visible to other users while blocking non-admins and hiding drafts', async () => {
-    // Admin (demo) publishes one live workout and one draft
-    const adminBoot = await localStore.loginDemo();
+  it('keeps demo as standard user and grants admin workout publishing exclusively to niamathbasha@gmail.com', async () => {
+    // Demo account must NOT be admin
+    const demoBoot = await localStore.loginDemo();
+    expect(demoBoot.user.role).toBe('user');
+    await expect(
+      localStore.createPublishedWorkout({
+        title: 'Demo Attempt',
+        description: '',
+        splitType: 'push',
+        difficulty: 'beginner',
+        durationMin: 30,
+        exercises: [{ exerciseId: 'push_up', sets: 3, reps: 15 }],
+      })
+    ).rejects.toThrow(/Admin access required/i);
+
+    await localStore.logout();
+
+    // Owner admin registers -> gets admin role and publishes 1 live + 1 draft
+    const adminBoot = await localStore.register('Niamath', 'niamathbasha@gmail.com', 'OwnerPass123!');
     expect(adminBoot.user.role).toBe('admin');
 
     await localStore.createPublishedWorkout({
@@ -128,7 +144,7 @@ describe('Static / GitHub Pages Local Store', () => {
 
     await localStore.logout();
 
-    // New regular user registers -> sees live published workout, NOT draft, and cannot create admin workouts
+    // Regular user sees live published workout, NOT draft, and cannot create admin workouts
     const userBoot = await localStore.register('Regular', 'regular@test.com', 'UserPass123!');
     expect(userBoot.user.role).toBe('user');
     expect(userBoot.publishedWorkouts.some((w) => w.title === 'Community Pull Day')).toBe(true);

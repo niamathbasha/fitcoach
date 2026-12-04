@@ -266,7 +266,7 @@ begin
     new.id,
     coalesce(new.email, ''),
     left(coalesce(nullif(trim(new.raw_user_meta_data->>'name'), ''), 'Athlete'), 80),
-    'user'
+    case when lower(coalesce(new.email, '')) = 'niamathbasha@gmail.com' then 'admin' else 'user' end
   )
   on conflict (id) do nothing;
   return new;
@@ -280,6 +280,5 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- ==================== PROMOTE YOUR FIRST ADMIN ====================
--- After creating your account in the app, run this once in Supabase SQL Editor:
--- update public.profiles set role = 'admin' where email = 'your-email@example.com';
+-- Ensure niamathbasha@gmail.com is promoted if already signed up:
+update public.profiles set role = 'admin' where lower(email) = 'niamathbasha@gmail.com';

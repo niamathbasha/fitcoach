@@ -179,10 +179,30 @@ describe('Security Hardening (Headers, CSRF, Validation, Rate Limiting & Passwor
     });
     expect(blockedUsers.status).toBe(403);
 
-    // 2. Admin (demo account) creates 1 published workout and 1 draft workout
-    const adminLogin = await fetch(`${baseUrl}/api/auth/demo`, { method: 'POST' });
-    const adminCookie = adminLogin.headers.get('set-cookie')?.split(';')[0];
-    const adminData = await adminLogin.json();
+    // 2. Demo account must NOT have admin access (403)
+    const demoLogin = await fetch(`${baseUrl}/api/auth/demo`, { method: 'POST' });
+    const demoCookie = demoLogin.headers.get('set-cookie')?.split(';')[0];
+    const demoData = await demoLogin.json();
+    expect(demoData.user.role).toBe('user');
+
+    const demoBlocked = await fetch(`${baseUrl}/api/admin/users`, {
+      headers: { Cookie: demoCookie },
+    });
+    expect(demoBlocked.status).toBe(403);
+
+    // 3. Owner admin (niamathbasha@gmail.com) gets admin role automatically and publishes workouts
+    const adminReg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.1.2' },
+      body: JSON.stringify({
+        name: 'Niamath',
+        email: 'niamathbasha@gmail.com',
+        password: 'OwnerPassword1!',
+      }),
+    });
+    expect(adminReg.status).toBe(201);
+    const adminCookie = adminReg.headers.get('set-cookie')?.split(';')[0];
+    const adminData = await adminReg.json();
     expect(adminData.user.role).toBe('admin');
 
     const pubRes = await fetch(`${baseUrl}/api/admin/workouts`, {
@@ -215,14 +235,14 @@ describe('Security Hardening (Headers, CSRF, Validation, Rate Limiting & Passwor
     });
     expect(draftRes.status).toBe(201);
 
-    // 3. Regular user fetches published workouts -> sees published one, NOT draft
+    // 4. Regular user fetches published workouts -> sees published one, NOT draft
     const visibleRes = await fetch(`${baseUrl}/api/published-workouts`, {
       headers: { Cookie: userCookie },
     }).then((r) => r.json());
     expect(visibleRes.publishedWorkouts.some((w) => w.title === 'Admin Shared Upper Body')).toBe(true);
     expect(visibleRes.publishedWorkouts.some((w) => w.title === 'Admin Internal Draft')).toBe(false);
 
-    // 4. Admin can list users and promote the regular user
+    // 5. Admin can list users and promote another user
     const usersList = await fetch(`${baseUrl}/api/admin/users`, {
       headers: { Cookie: adminCookie },
     }).then((r) => r.json());

@@ -67,12 +67,17 @@ export function revokeOtherSessions(userId, currentToken) {
   );
 }
 
+const OWNER_ADMIN_EMAIL = 'niamathbasha@gmail.com';
+
 export function isConfiguredAdminEmail(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (clean === OWNER_ADMIN_EMAIL) return true;
   const list = (process.env.ADMIN_EMAILS || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  return list.includes(String(email || '').trim().toLowerCase());
+  return list.includes(clean);
 }
 
 export function getUserFromRequest(req) {

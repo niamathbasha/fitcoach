@@ -154,14 +154,14 @@ export function ensureDemoAccount() {
   const email = 'demo@fitcoach.app';
   const existing = db.prepare('SELECT id, role FROM users WHERE email = ?').get(email);
   if (existing) {
-    if (existing.role !== 'admin') {
-      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(existing.id);
+    if (existing.role !== 'user') {
+      db.prepare("UPDATE users SET role = 'user' WHERE id = ?").run(existing.id);
     }
     const cnt = db
       .prepare('SELECT COUNT(*) as c FROM workout_sessions WHERE user_id = ?')
       .get(existing.id);
     if (cnt && cnt.c > 0) {
-      ensureSeedPublishedWorkouts(existing.id, 'Alex Rivera');
+      ensureSeedPublishedWorkouts(existing.id, 'Coach');
       return existing.id;
     }
     // Partial seed cleanup
@@ -180,10 +180,10 @@ export function ensureDemoAccount() {
   };
 
   db.prepare(
-    "INSERT INTO users (id, email, password_hash, name, role, settings_json, created_at) VALUES (?, ?, ?, ?, 'admin', ?, ?)"
+    "INSERT INTO users (id, email, password_hash, name, role, settings_json, created_at) VALUES (?, ?, ?, ?, 'user', ?, ?)"
   ).run(userId, email, hashPassword('fitcoach123'), 'Alex Rivera', JSON.stringify(settings), now - 86400000 * 25);
 
-  ensureSeedPublishedWorkouts(userId, 'Alex Rivera');
+  ensureSeedPublishedWorkouts(userId, 'Coach');
 
   const { commercialId } = createDefaultGymsForUser(userId);
 
